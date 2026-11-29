@@ -143,7 +143,6 @@ Keywords: code review, pull request, PR, diff, review, diffview.
 | `<leader>df` | Toggle file panel (hide while reading diff, show to navigate) |
 | `]c` / `[c` | Next / previous change (hunk) within a file |
 | `]f` / `[f` | Next / previous changed file (inside diffview) |
-| `]f` / `[f` | Next / previous changed file (inside diffview) |
 | `:DiffviewOpen main...HEAD` | Manual open against a specific base branch |
 | `<tab>` / `<s-tab>` | Alt: next / previous file |
 | `gf` | Open the real file in a new tab (edit / take notes) |
