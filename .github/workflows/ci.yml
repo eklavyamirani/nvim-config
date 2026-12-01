@@ -63,27 +63,26 @@ jobs:
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 10.0.x
-      # Windows users run the installer from pwsh, whose PSModulePath every
-      # process it starts inherits, Windows PowerShell 5.1 included.
+      # Give Windows PowerShell 5.1 its out-of-box policy: every scope Undefined,
+      # so the effective policy is Restricted. pwsh 7 keeps its own policy.
+      - name: Reset Windows PowerShell to its default execution policy
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          powershell -NoProfile -Command 'Set-ExecutionPolicy Undefined -Scope LocalMachine -Force; Set-ExecutionPolicy Undefined -Scope CurrentUser -Force'
+          powershell -NoProfile -Command 'Get-ExecutionPolicy -List' | Out-Host
+          $policy = powershell -NoProfile -Command 'Get-ExecutionPolicy'
+          "Effective Windows PowerShell policy: $policy"
+          if ($policy -ne 'Restricted') { exit 1 }
+      # Windows users run the installer from pwsh. Every process it starts, the
+      # Windows PowerShell 5.1 included, inherits pwsh's PSModulePath, so 5.1
+      # finds pwsh's own script modules, which Restricted refuses to load (#42).
       - name: Install rust-analyzer from pwsh
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           nvim -l scripts/install_deps.lua rust_analyzer
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      # Lock Windows PowerShell 5.1 down the way Group Policy does on managed
-      # machines, so nothing the config runs may rely on loading script modules.
-      # pwsh 7 reads its own policy key, so the pwsh steps here are unaffected.
-      - name: Restrict Windows PowerShell scripts by machine policy
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell'
-          New-Item -Path $key -Force | Out-Null
-          New-ItemProperty -Path $key -Name EnableScripts -Value 0 -PropertyType DWord -Force | Out-Null
-          $policy = powershell -NoProfile -Command 'Get-ExecutionPolicy -Scope MachinePolicy'
-          "Windows PowerShell MachinePolicy: $policy"
-          if ($policy -ne 'Restricted') { exit 1 }
       # Keep going after a failed step, so one broken step reports itself
       # instead of skipping the setup and suites behind it.
       - name: Install the Rust toolchain pinned by mise.toml
