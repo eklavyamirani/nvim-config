@@ -52,13 +52,37 @@ jobs:
         run: |
           $archive = "$env:RUNNER_TEMP\nvim.zip"
           Invoke-WebRequest -Uri "https://github.com/neovim/neovim/releases/download/$env:NEOVIM_VERSION/nvim-win64.zip" -OutFile $archive
-          Expand-Archive -Path $archive -DestinationPath C:\
-          "C:\nvim-win64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          # The zip has no entry for its top-level directory, and bsdtar fails to
+          # create that missing parent under a drive root.
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\nvim-win64" | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -xf $archive -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "$env:RUNNER_TEMP\nvim-win64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
       - name: Show Neovim version
         run: nvim --version
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 10.0.x
+      # Give Windows PowerShell 5.1 its out-of-box policy: every scope Undefined,
+      # so the effective policy is Restricted. pwsh 7 keeps its own policy.
+      - name: Reset Windows PowerShell to its default execution policy
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          powershell -NoProfile -Command 'Set-ExecutionPolicy Undefined -Scope LocalMachine -Force; Set-ExecutionPolicy Undefined -Scope CurrentUser -Force'
+          powershell -NoProfile -Command 'Get-ExecutionPolicy -List' | Out-Host
+          $policy = powershell -NoProfile -Command 'Get-ExecutionPolicy'
+          "Effective Windows PowerShell policy: $policy"
+          if ($policy -ne 'Restricted') { exit 1 }
+      # Windows users run the installer from pwsh. Every process it starts, the
+      # Windows PowerShell 5.1 included, inherits pwsh's PSModulePath, so 5.1
+      # finds pwsh's own script modules, which Restricted refuses to load (#42).
+      - name: Install rust-analyzer from pwsh
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          nvim -l scripts/install_deps.lua rust_analyzer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # Keep going after a failed step, so one broken step reports itself
       # instead of skipping the setup and suites behind it.
       - name: Install the Rust toolchain pinned by mise.toml

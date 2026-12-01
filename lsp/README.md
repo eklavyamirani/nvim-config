@@ -23,7 +23,7 @@ The same command builds the [coauthor CLI](../coauthor/README.md) with
 Pass server names (e.g. `nvim -l scripts/install_deps.lua csharp_ls`) to install
 only some. Prerequisites must already be on PATH: Python 3 for BasedPyright, the
 .NET 10 SDK for csharp-ls, npm for the TypeScript and JSON servers, and `curl` plus `gzip`
-(`powershell` on Windows) to unpack the rust-analyzer download. Each server falls
+(Windows' bundled `tar.exe`, Windows 10 1803+) to unpack the rust-analyzer download. Each server falls
 back to its executable on PATH when its installation is absent.
 
 To add a parser, add it to `lua/config/treesitter.lua`, with its Neovim filetype
@@ -127,8 +127,11 @@ gzip -d rust-analyzer.gz && chmod +x rust-analyzer
 ```
 
 The target triple comes from `vim.uv.os_uname()`; Windows gets the `.zip` asset,
-extracted with `Expand-Archive` — not `tar`, which on Windows PATH is often Git's
-GNU tar, unable to read a zip or a drive-letter path. Bump the pinned date in
+extracted with `%SystemRoot%\System32\tar.exe` (bsdtar) by absolute path — not
+`tar` from PATH, which is often Git's GNU tar, unable to read a zip or a
+drive-letter path, and not `Expand-Archive`: launched from pwsh, Windows
+PowerShell inherits a `PSModulePath` that finds pwsh's own Archive script module,
+which the default `Restricted` policy refuses to load. Bump the pinned date in
 `lua/config/lsp_servers.lua` to update. The config falls back to `rust-analyzer`
 on PATH (e.g. a `rustup component add rust-analyzer` install) when this one is
 absent.
