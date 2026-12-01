@@ -52,9 +52,12 @@ jobs:
         run: |
           $archive = "$env:RUNNER_TEMP\nvim.zip"
           Invoke-WebRequest -Uri "https://github.com/neovim/neovim/releases/download/$env:NEOVIM_VERSION/nvim-win64.zip" -OutFile $archive
-          & "$env:SystemRoot\System32\tar.exe" -xf $archive -C C:\
+          # The zip has no entry for its top-level directory, and bsdtar fails to
+          # create that missing parent under a drive root.
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\nvim-win64" | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -xf $archive -C $env:RUNNER_TEMP
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "C:\nvim-win64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          "$env:RUNNER_TEMP\nvim-win64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
       - name: Show Neovim version
         run: nvim --version
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
