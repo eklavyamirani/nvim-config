@@ -52,7 +52,8 @@ jobs:
         run: |
           $archive = "$env:RUNNER_TEMP\nvim.zip"
           Invoke-WebRequest -Uri "https://github.com/neovim/neovim/releases/download/$env:NEOVIM_VERSION/nvim-win64.zip" -OutFile $archive
-          Expand-Archive -Path $archive -DestinationPath C:\
+          & "$env:SystemRoot\System32\tar.exe" -xf $archive -C C:\
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "C:\nvim-win64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
       - name: Show Neovim version
         run: nvim --version
