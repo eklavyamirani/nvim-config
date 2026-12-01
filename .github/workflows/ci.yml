@@ -63,6 +63,14 @@ jobs:
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 10.0.x
+      # Windows users run the installer from pwsh, whose PSModulePath every
+      # process it starts inherits, Windows PowerShell 5.1 included.
+      - name: Install rust-analyzer from pwsh
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          nvim -l scripts/install_deps.lua rust_analyzer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # Lock Windows PowerShell 5.1 down the way Group Policy does on managed
       # machines, so nothing the config runs may rely on loading script modules.
       # pwsh 7 reads its own policy key, so the pwsh steps here are unaffected.
