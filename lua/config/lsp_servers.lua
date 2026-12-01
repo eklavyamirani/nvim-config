@@ -1,6 +1,9 @@
 local M = {}
 
 local windows = vim.fn.has('win32') == 1
+-- Windows' bundled bsdtar, by absolute path: PATH often finds Git's GNU tar first,
+-- which reads no zip and treats a drive-letter path as a remote host.
+local windows_tar = windows and (vim.env.SystemRoot or 'C:\\Windows') .. '\\System32\\tar.exe'
 
 -- exepath() applies PATHEXT on Windows, so extensionless names also find .exe/.cmd installs.
 local function find(dirs, executable)
@@ -30,7 +33,7 @@ M.servers = {
     executable = 'rust-analyzer',
     dirs = { 'rust-lsp' },
     -- Prebuilt standalone server; no Rust toolchain needed to install it.
-    requires = { 'curl', windows and 'powershell' or 'gzip' },
+    requires = { 'curl', windows and windows_tar or 'gzip' },
     install = function(run)
       local uname = vim.uv.os_uname()
       local arch = (uname.machine == 'arm64' or uname.machine == 'aarch64') and 'aarch64' or 'x86_64'
@@ -49,10 +52,9 @@ M.servers = {
         ('https://github.com/rust-lang/rust-analyzer/releases/download/%s/rust-analyzer-%s%s')
           :format('2026-11-02', target, archive) })
       if windows then
-        -- Not `tar`: PATH there often finds Git's GNU tar, which reads no zip
-        -- and treats a drive-letter path as a remote host.
-        run({ 'powershell', '-NoProfile', '-NonInteractive', '-Command',
-          ("Expand-Archive -LiteralPath '%s' -DestinationPath '%s' -Force"):format(download, dir) })
+        -- Not Expand-Archive: its script module fails to load under a Restricted
+        -- execution policy or a PSModulePath inherited from pwsh 7.
+        run({ windows_tar, '-xf', download, '-C', dir })
         vim.fn.delete(download)
         vim.fn.delete(dir .. '/rust_analyzer.pdb')  -- 14 MB of debug symbols
       else
