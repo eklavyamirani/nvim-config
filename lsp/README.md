@@ -129,8 +129,9 @@ gzip -d rust-analyzer.gz && chmod +x rust-analyzer
 The target triple comes from `vim.uv.os_uname()`; Windows gets the `.zip` asset,
 extracted with `%SystemRoot%\System32\tar.exe` (bsdtar) by absolute path — not
 `tar` from PATH, which is often Git's GNU tar, unable to read a zip or a
-drive-letter path, and not `Expand-Archive`, whose module fails to load under a
-`Restricted` execution policy or a `PSModulePath` inherited from pwsh 7. Bump the pinned date in
+drive-letter path, and not `Expand-Archive`: launched from pwsh, Windows
+PowerShell inherits a `PSModulePath` that finds pwsh's own Archive script module,
+which the default `Restricted` policy refuses to load. Bump the pinned date in
 `lua/config/lsp_servers.lua` to update. The config falls back to `rust-analyzer`
 on PATH (e.g. a `rustup component add rust-analyzer` install) when this one is
 absent.
