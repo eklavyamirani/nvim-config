@@ -63,6 +63,19 @@ jobs:
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 10.0.x
+      # Lock Windows PowerShell 5.1 down the way Group Policy does on managed
+      # machines, so nothing the config runs may rely on loading script modules.
+      # pwsh 7 reads its own policy key, so the pwsh steps here are unaffected.
+      - name: Restrict Windows PowerShell scripts by machine policy
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell'
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name EnableScripts -Value 0 -PropertyType DWord -Force | Out-Null
+          $policy = powershell -NoProfile -Command 'Get-ExecutionPolicy -Scope MachinePolicy'
+          "Windows PowerShell MachinePolicy: $policy"
+          if ($policy -ne 'Restricted') { exit 1 }
       # Keep going after a failed step, so one broken step reports itself
       # instead of skipping the setup and suites behind it.
       - name: Install the Rust toolchain pinned by mise.toml
