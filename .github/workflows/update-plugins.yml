@@ -1,0 +1,51 @@
+name: Update plugins
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-plugins
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      XDG_DATA_HOME: ${{ github.workspace }}/.ci/data
+      XDG_STATE_HOME: ${{ github.workspace }}/.ci/state
+      XDG_CACHE_HOME: ${{ github.workspace }}/.ci/cache
+    steps:
+      # A PR opened with GITHUB_TOKEN does not trigger ci.yml, so use an app token.
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app-token
+        with:
+          client-id: ${{ vars.UPDATE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.UPDATE_APP_PRIVATE_KEY }}
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Install Neovim
+        run: |
+          archive="$RUNNER_TEMP/nvim.tar.gz"
+          curl --fail --location --retry 5 --retry-all-errors \
+            --output "$archive" \
+            "https://github.com/neovim/neovim/releases/download/v0.12.5/nvim-linux-x86_64.tar.gz"
+          tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/nvim-linux-x86_64/bin" >> "$GITHUB_PATH"
+      - name: Update plugins
+        run: |
+          nvim --headless -u init.lua \
+            -c 'lua vim.pack.update(nil, { force = true })' +qa
+      - uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          branch: chore/update-plugins
+          add-paths: nvim-pack-lock.json
+          commit-message: Update plugins
+          title: Update plugins
+          body: |
+            Automated `vim.pack.update` run. Review the lockfile diff; CI validates the result.
