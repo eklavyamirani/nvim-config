@@ -209,6 +209,46 @@ tab*. To get back to the original tab, close it or `g<Tab>`.
 
 ---
 
+## Search (fzf-lua + quickfix)
+
+Keywords: search, grep, find, rg, directory, folder, picker, quickfix, results.
+
+| Key / Command | Action |
+| --- | --- |
+| `<leader>ff` | Find files (cwd) |
+| `<leader>fg` | Live grep (cwd) |
+| `<leader>fG` | Live grep in the current file's directory |
+| `<leader>f/` | Grep current buffer |
+| `<leader>f?` | Search this cheatsheet; `<CR>` opens it at the line |
+| `<leader>fb` / `<leader>fh` | Buffers / help tags |
+| `<leader>fr` | Resume last picker where you left off |
+| `:FzfLua live_grep cwd=some/dir` | Live grep in any directory |
+
+**Inside the picker:**
+
+| Key | Action |
+| --- | --- |
+| `<C-n>` / `<C-p>` | Next / previous result |
+| `<CR>` | Open result |
+| `<C-v>` / `<C-s>` / `<C-t>` | Open in vsplit / split / tab |
+| `<Tab>` / `<M-a>` | Mark result / mark all |
+| `<M-q>` | Send marked results to quickfix |
+| `<S-Down>` / `<S-Up>` | Scroll preview |
+| `<F4>` | Toggle preview |
+
+**Walk results in the quickfix list** (`<M-a>` then `<M-q>` from the picker):
+
+| Key / Command | Action |
+| --- | --- |
+| `j` / `k`, `<CR>` | Move in the list, open match in the window above |
+| `]q` / `[q` | Next / previous match, from any window |
+| `[Q` / `]Q` | First / last match |
+| `<C-w>j` / `<C-w>k` | Focus list / back to file |
+| `:cclose` / `:copen` | Hide / show the list (results are kept) |
+| `:colder` / `:cnewer` | Previous / next quickfix list (earlier searches) |
+
+---
+
 ## AI CLI Bridge (clipboard)
 
 ### Explain without leaving the diff
