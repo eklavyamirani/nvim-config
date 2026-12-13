@@ -57,6 +57,7 @@
       "<leader>df": "Diffview: toggle file panel",
       "<leader>ff": "Find files",
       "<leader>fg": "Live grep",
+      "<leader>fG": "Live grep (file dir)",
       "<leader>fb": "Buffers",
       "<leader>fh": "Help tags",
       "<leader>fr": "Resume last picker",

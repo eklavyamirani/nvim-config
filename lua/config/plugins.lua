@@ -191,6 +191,11 @@ local ok_fzf, fzf = pcall(require, 'fzf-lua')
 if ok_fzf then
   vim.keymap.set('n', '<leader>ff', fzf.files,         { desc = 'Find files' })
   vim.keymap.set('n', '<leader>fg', fzf.live_grep,     { desc = 'Live grep' })
+  vim.keymap.set('n', '<leader>fG', function()
+    local name = vim.api.nvim_buf_get_name(0)
+    local in_file = vim.bo.buftype == '' and name ~= ''
+    fzf.live_grep({ cwd = in_file and vim.fs.dirname(name) or nil })
+  end, { desc = 'Live grep (file dir)' })
   vim.keymap.set('n', '<leader>fb', fzf.buffers,       { desc = 'Buffers' })
   vim.keymap.set('n', '<leader>fh', fzf.help_tags,     { desc = 'Help tags' })
   vim.keymap.set('n', '<leader>fr', fzf.resume,        { desc = 'Resume last picker' })
