@@ -200,4 +200,26 @@ if ok_fzf then
   vim.keymap.set('n', '<leader>fh', fzf.help_tags,     { desc = 'Help tags' })
   vim.keymap.set('n', '<leader>fr', fzf.resume,        { desc = 'Resume last picker' })
   vim.keymap.set('n', '<leader>f/', fzf.lgrep_curbuf,  { desc = 'Grep current buffer' })
+  vim.keymap.set('n', '<leader>f?', function()
+    local dir = vim.fn.stdpath('config')
+    local sheet = dir .. '/cheatsheet.md'
+    fzf.grep({
+      -- Every non-blank line, filtered by fzf's fuzzy matcher.
+      search = '.',
+      no_esc = true,
+      cwd = dir,
+      search_paths = { 'cheatsheet.md' },
+      -- Entries are file:line:col:text; show line:col:text and match only text
+      -- (--nth counts fields after --with-nth).
+      fzf_opts = { ['--delimiter'] = ':', ['--with-nth'] = '2..', ['--nth'] = '3..' },
+      actions = {
+        -- Open in the cheatsheet's tab, like <leader>?.
+        enter = function(selected, opts)
+          local entry = fzf.path.entry_to_file(selected[1], opts)
+          vim.cmd('tab drop ' .. vim.fn.fnameescape(sheet))
+          vim.api.nvim_win_set_cursor(0, { entry.line, 0 })
+        end,
+      },
+    })
+  end, { desc = 'Search cheatsheet' })
 end

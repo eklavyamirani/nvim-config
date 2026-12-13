@@ -219,6 +219,7 @@ Keywords: search, grep, find, rg, directory, folder, picker, quickfix, results.
 | `<leader>fg` | Live grep (cwd) |
 | `<leader>fG` | Live grep in the current file's directory |
 | `<leader>f/` | Grep current buffer |
+| `<leader>f?` | Search this cheatsheet; `<CR>` opens it at the line |
 | `<leader>fb` / `<leader>fh` | Buffers / help tags |
 | `<leader>fr` | Resume last picker where you left off |
 | `:FzfLua live_grep cwd=some/dir` | Live grep in any directory |
