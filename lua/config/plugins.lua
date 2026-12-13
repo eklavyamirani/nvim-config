@@ -19,7 +19,7 @@ vim.pack.add({
   { src = 'https://github.com/eklavyamirani/code-review.nvim' },
   { src = 'https://github.com/ibhagwan/fzf-lua' },
   { src = 'https://github.com/sindrets/diffview.nvim' },
-  { src = 'https://github.com/sphamba/smear-cursor.nvim' },
+  { src = 'https://github.com/sphamba/smear-cursor.nvim', version = vim.version.range('*') },
 })
 
 -- Helper for plugins whose only setup is `require('x').setup()`.
