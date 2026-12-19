@@ -19,6 +19,24 @@ local ok, err = xpcall(function()
   assert(not vim.bo[unparsed].indentexpr:find('nvim%-treesitter'),
     'the Treesitter indentexpr was set without a parser')
 
+  -- Without the parser compiler, setup must not start an install (it would
+  -- download and fail every parser on every startup) and must say why.
+  local executable, notify, install = vim.fn.executable, vim.notify, require('nvim-treesitter').install
+  local installs, notices, languages = 0, {}, treesitter.languages
+  -- A language with no parser anywhere, so the notice is due even where CI installed the rest.
+  treesitter.languages = vim.list_extend(vim.deepcopy(languages), { 'no_such_language' })
+  vim.fn.executable = function(name) return name == 'tree-sitter' and 0 or executable(name) end
+  vim.notify = function(message) table.insert(notices, message) end
+  require('nvim-treesitter').install = function() installs = installs + 1 end
+  local skipped, skip_err = pcall(treesitter.setup)
+  vim.wait(100, function() return #notices > 0 end)
+  vim.fn.executable, vim.notify, require('nvim-treesitter').install = executable, notify, install
+  treesitter.languages = languages
+  assert(skipped, 'setup without tree-sitter raised: ' .. tostring(skip_err))
+  assert(installs == 0, 'setup started a parser install without tree-sitter on PATH')
+  assert((notices[#notices] or ''):find('no_such_language use regex highlighting', 1, true),
+    'missing parsers were skipped without a notice naming them')
+
   -- Startup installs parsers asynchronously; a fresh CI runner has no tsx parser yet.
   require('nvim-treesitter').install({ 'tsx' }):wait(180000)
   assert(vim.treesitter.language.add('tsx'), 'tsx parser installation failed')
@@ -31,5 +49,5 @@ local ok, err = xpcall(function()
   assert(vim.bo[buf].indentexpr:find('nvim%-treesitter'), 'treesitter indentexpr was not set')
 end, debug.traceback)
 if not ok then print(err); vim.cmd('cquit') end
-print('PASS: parser/filetype mapping, missing-parser guard, and highlighting on .tsx buffers.')
+print('PASS: parser/filetype mapping, missing-parser guard, skip notice without tree-sitter, and highlighting on .tsx buffers.')
 vim.cmd('qa!')
