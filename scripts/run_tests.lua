@@ -16,6 +16,7 @@ local suites = {
   { 'config', 'init.lua', 'tests/config.lua' },
   { 'config', 'init.lua', 'tests/csharp_lsp.lua' },
   { 'config', 'init.lua', 'tests/treesitter.lua' },
+  { 'config', 'init.lua', 'tests/bare_machine.lua' },
   { 'config', 'NONE', 'tests/lsp_servers.lua' },
   { 'review', 'NONE', 'tests/review_context.lua' },
   { 'review', 'NONE', 'tests/review_route.lua' },
