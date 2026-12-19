@@ -37,6 +37,22 @@ function M.setup()
     pattern = patterns,
     callback = function(ev) start(ev.buf) end,
   })
+  -- Without the parser compiler every startup would download each missing
+  -- parser and fail to build it. Skip the install and say what is missing
+  -- instead: Neovim's bundled parsers still highlight, the rest use regex syntax.
+  if vim.fn.executable('tree-sitter') == 0 then
+    local missing = vim.tbl_filter(function(language)
+      return #vim.api.nvim_get_runtime_file('parser/' .. language .. '.*', false) == 0
+    end, M.languages)
+    if #missing > 0 then
+      vim.schedule(function()
+        vim.notify(('Treesitter: `tree-sitter` is not on PATH, so parsers were not installed; %s use regex '
+          .. 'highlighting. Install the tree-sitter CLI, then run `nvim -l scripts/install_deps.lua parsers`.')
+          :format(table.concat(missing, ', ')), vim.log.levels.INFO)
+      end)
+    end
+    return
+  end
   local wanted = {}
   for _, pattern in ipairs(patterns) do wanted[pattern] = true end
   pending = ts.install(M.languages)

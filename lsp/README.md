@@ -17,6 +17,13 @@ CLI on PATH, and it installs the languages listed in `lua/config/treesitter.lua`
 A buffer whose parser is still missing simply opens without highlighting, and
 Treesitter starts as soon as the parser lands.
 
+The parsers are optional. On a machine without the `tree-sitter` CLI, startup
+installs nothing and shows one notice naming the languages that fall back to
+regex highlighting; those Neovim bundles parsers for (`lua`, `vim`, `vimdoc`,
+`markdown`, `markdown_inline`) still use Treesitter. Language servers are
+optional too: Neovim skips any whose executable is missing, recording that only
+in `:LspLog`.
+
 The same command builds the [coauthor CLI](../coauthor/README.md) with
 `cargo install` (target `coauthor`), so it needs the Cargo toolchain `mise.toml` pins.
 
