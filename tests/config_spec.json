@@ -110,12 +110,12 @@
       "r": "Coauthor: re-anchor thread"
     }
   },
-  "autocmd_events": ["LspAttach", "VimEnter", "FileType", "BufWritePost", "BufReadPost", "BufEnter", "BufLeave", "VimLeavePre", "User", "ColorScheme", "BufWipeout", "CursorMoved", "InsertEnter", "FocusGained", "FileChangedShell", "ModeChanged"],
+  "autocmd_events": ["LspAttach", "VimEnter", "FileType", "BufWritePost", "BufReadPost", "BufEnter", "BufLeave", "VimLeavePre", "User", "ColorScheme", "BufWipeout", "CursorMoved", "InsertEnter", "FocusGained", "FileChangedShell", "ModeChanged", "BufReadPre", "BufNewFile"],
   "behaviors": {
     "tests/csharp_lsp.lua": "Native C# activation, solution/project roots, protocol language and parser mapping",
     "tests/lsp_servers.lua": "Installed language-server executables per platform (Windows .exe/Scripts) and C# project-root cwd",
     "tests/treesitter.lua": "Parser/filetype mapping, missing-parser guard, compiler-less skip notice, and Treesitter start",
-    "tests/bare_machine.lua": "Startup and every configured language open without errors when no tooling, parsers or servers are installed",
+    "tests/bare_machine.lua": "Without tooling or servers, and with broken parsers shadowing the bundled ones, every configured language opens and draws without errors",
     "tests/config.lua": "Startup, options, mappings, plugins, commands, autocmds, and AI clipboard formatting",
     "tests/coauthor.lua": "Coauthor comments and replies, buffer anchor text, line-number marks, sync on :w, buffer-local ]n/[n navigation, toggle, auto-enable and missing binary",
     "tests/coauthor_views.lua": "Coauthor side split with and without orphans, its keys, float, quickfix order, statusline and resolve",
