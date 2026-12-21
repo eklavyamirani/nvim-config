@@ -113,14 +113,14 @@ Agent-facing:
 | `coauthor list DOC [--awaiting ai\|me]` | Agent rules, then the threads. The agent's entry point. Read-only: it reports re-found anchors but never saves them, because mid-round the document may be half-edited |
 | `coauthor reply DOC ID --edited 6,10-12 TEXT` | AI reply that changed the doc |
 | `coauthor reply DOC ID --no-edit TEXT` | AI reply without a doc change |
-| `coauthor move DOC ID A-B` | Re-anchor; saved immediately. Fails if the range doesn't exist; takes the anchor text from the doc itself |
+| `coauthor move DOC ID A-B [--text TEXT]` | Re-anchor, to TEXT within those lines if given; saved immediately. Fails if the range doesn't exist; takes the anchor text from the doc itself |
 | `coauthor done DOC` | Ends the round: re-finds every anchor in the now-final document and saves the results |
 
 Neovim-facing (also usable by hand):
 
 | Command | Effect |
 |---|---|
-| `coauthor comment DOC --lines A-B --anchor-text TEXT MESSAGE` | New thread. Neovim passes the anchor text from the buffer: mid-round, or with unsaved edits, the file on disk is not what the user selected |
+| `coauthor comment DOC --lines A-B [--cols A-B] --anchor-text TEXT MESSAGE` | New thread, on characters with `--cols`. Neovim passes the anchor text from the buffer: mid-round, or with unsaved edits, the file on disk is not what the user selected |
 | `coauthor comment DOC --thread ID TEXT` | User reply |
 | `coauthor resolve DOC ID` | Mark resolved |
 | `coauthor sync DOC --anchors JSON` | Write current extmark positions |
@@ -532,6 +532,31 @@ Small details decided during implementation, within the design above.
 - **Testing hook:** `require('config.coauthor').options.agent_command(prompt, ctx)`
   replaces the agent command; the tests use a stub agent
   (`tests/coauthor_stub_agent.lua`) that drives the real CLI.
+
+### Threads on characters
+
+- **What makes one:** a charwise (`v`) selection. `V` and blockwise selections, and a
+  `v` selection covering its lines entirely, are line threads, as before.
+- **Storage:** `· cols A-B` after the lines in the thread header, 1-based inclusive
+  byte columns (Neovim's own unit): A on the first line, B on the last. The `>`
+  lines stay whole lines. Files without `cols` read as before; an older CLI keeps
+  a thread with `cols` verbatim but ignores it.
+- **Ladder:** the whole lines are matched first, because a word like "two" occurs
+  everywhere but its line rarely does. If the lines were edited, the selection is
+  searched for in the stored lines only, and one match is `drifted`. Searching the
+  whole document was rejected: when an agent removes the commented word, any other
+  occurrence would silently take the comment.
+- **`done`** also saves the new text of a drifted thread's lines, so the next round
+  can find them again.
+- **Agents** count columns badly, so `coauthor move DOC ID A-B --text TEXT` finds
+  them; the text must occur exactly once in those lines. `--cols` is for Neovim.
+  A plain `move` turns the thread into a line thread.
+- **`was:`** and the JSON `anchor` hold the selected text, not the whole lines.
+- **Marks:** the extmark spans the characters and colours them like the line
+  number (foreground only).
+- **Which thread is at the cursor:** the one on the characters under it, then one
+  on the whole line, then the nearest characters on that line. `]n` / `[n` stop at
+  each selection on a line.
 
 ### End-to-end test
 

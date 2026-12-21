@@ -467,12 +467,12 @@ already has threads, are on automatically. Design: `docs/coauthor.md`.
 
 | Key / Command | Action |
 | --- | --- |
-| `<leader>tc` | Comment on the line or selection (new thread); inside a thread, reply to it |
+| `<leader>tc` | Comment on the line, the selected characters (`v`) or the selected lines (`V`); inside a thread, reply to it |
 | `]n` / `[n` | Next / previous thread (only in buffers where coauthor is on) |
 | `<leader>tt` | Side split with the cursor's thread; it follows the cursor |
 | `<leader>tl` | Threads to quickfix: orphans first, then by line |
 | `<leader>tx` | Resolve the thread under the cursor |
-| `<leader>tr` (visual) | Re-anchor a thread to the selection: pick it (orphans first, then drifted, then the rest) |
+| `<leader>tr` (visual) | Re-anchor a thread to the selected characters or lines: pick it (orphans first, then drifted, then the rest) |
 | `<leader>ts` | Submit: save, lock the buffer, yank the agent prompt |
 | `<leader>td` | Diff against the copy taken at submit (again to close) |
 | `:CoauthorDone` | End the round when the agent forgot `coauthor done` |
@@ -517,8 +517,10 @@ It runs from the document's Git root. With Claude Code's sandbox enabled, add
 `sandbox.filesystem.allowWrite: ["~/.local/state/coauthor"]` to its settings, or
 the agent cannot record replies.
 
-A commented line's number is coloured by whose turn it is: peach awaiting you,
-blue awaiting the agent. A dim `t1` at the end of the first line names the
+A commented line's number, and commented characters themselves, are coloured by
+whose turn it is: peach awaiting you, blue awaiting the agent. On a line with
+several threads, the one on the characters under the cursor is used, then one on
+the whole line, then the nearest; `V` then `<leader>tc` always starts a new one. A dim `t1` at the end of the first line names the
 thread. `:w` saves where anchors moved to.
 
 ---

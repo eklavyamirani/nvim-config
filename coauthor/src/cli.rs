@@ -80,7 +80,17 @@ enum Command {
     },
     /// Re-anchor thread ID to lines A-B of DOC as it is now; saved immediately.
     #[command(display_order = 3)]
-    Move { doc: PathBuf, id: String, range: String },
+    Move {
+        doc: PathBuf,
+        id: String,
+        range: String,
+        /// Anchor to this text, which must occur exactly once in those lines.
+        #[arg(long, allow_hyphen_values = true)]
+        text: Option<String>,
+        /// Anchor to these columns of the lines (see `comment --cols`).
+        #[arg(long, value_name = "A-B", conflicts_with = "text")]
+        cols: Option<String>,
+    },
     /// End the round: re-find every anchor in the final document and save it.
     #[command(display_order = 4)]
     Done { doc: PathBuf },
@@ -91,7 +101,11 @@ enum Command {
         /// Lines the new thread is anchored to.
         #[arg(long, value_name = "A-B", required_unless_present = "thread", conflicts_with = "thread")]
         lines: Option<String>,
-        /// The commented text; defaults to those lines of DOC on disk.
+        /// Comment on characters: the byte column where they start on the first
+        /// line and end on the last (1-based, inclusive).
+        #[arg(long, value_name = "A-B", requires = "lines", conflicts_with = "thread")]
+        cols: Option<String>,
+        /// The text of those whole lines; defaults to DOC on disk.
         #[arg(long, value_name = "TEXT", requires = "lines", allow_hyphen_values = true)]
         anchor_text: Option<String>,
         /// Reply to this thread instead.
@@ -104,8 +118,8 @@ enum Command {
     /// Mark thread ID resolved.
     #[command(display_order = 6)]
     Resolve { doc: PathBuf, id: String },
-    /// Save anchor positions from the editor, as JSON [{"id": "t1", "lines": [A, B]}, ...]
-    /// ("-" reads stdin). Anchor text is read from DOC, which must be saved.
+    /// Save anchor positions from the editor, as JSON [{"id": "t1", "lines": [A, B]}, ...],
+    /// with "cols": [A, B] for a thread on characters ("-" reads stdin). Anchor text is read from DOC, which must be saved.
     #[command(display_order = 7)]
     Sync {
         doc: PathBuf,
@@ -158,10 +172,12 @@ fn run(command: Command, json: bool) -> Result<String> {
         Command::Reply { doc, id, edited, no_edit: _, text } => {
             reply(&store, &doc, &id, edited.as_deref(), &text, json)
         }
-        Command::Move { doc, id, range } => move_thread(&store, &doc, &id, &range, json),
+        Command::Move { doc, id, range, text, cols } => {
+            move_thread(&store, &doc, &id, &range, text.as_deref(), cols.as_deref(), json)
+        }
         Command::Done { doc } => done(&store, &doc, json),
-        Command::Comment { doc, lines, anchor_text, thread, text } => match (lines, thread) {
-            (Some(lines), _) => comment_new(&store, &doc, &lines, anchor_text.as_deref(), &text, json),
+        Command::Comment { doc, lines, cols, anchor_text, thread, text } => match (lines, thread) {
+            (Some(lines), _) => comment_new(&store, &doc, &lines, cols.as_deref(), anchor_text.as_deref(), &text, json),
             (None, Some(thread)) => comment_reply(&store, &doc, &thread, &text, json),
             (None, None) => Err("give --lines A-B or --thread ID".into()),
         },
@@ -189,6 +205,16 @@ fn parse_id(id: &str) -> Result<u32> {
 fn parse_lines(range: &str) -> Result<(u32, u32)> {
     format::parse_range(range.trim())
         .ok_or_else(|| format!("invalid line range {range:?}; expected A-B with 1 <= A <= B"))
+}
+
+/// Parses `--cols`, which must select some of `anchor`.
+fn parse_cols(cols: Option<&str>, anchor: &[String]) -> Result<Option<(u32, u32)>> {
+    let Some(text) = cols else { return Ok(None) };
+    let cols = format::parse_cols(text.trim()).ok_or_else(|| format!("invalid columns {text:?}; expected A-B"))?;
+    match format::select(anchor, cols) {
+        Some(_) => Ok(Some(cols)),
+        None => Err(format!("columns {text} do not select whole characters of those lines")),
+    }
 }
 
 /// `6,10-12` or `6, 10-12`.
@@ -376,10 +402,11 @@ fn thread_json(thread: &Thread, resolved: anchor::Resolved, status: Status) -> V
         "lines": [resolved.lines.0, resolved.lines.1],
         "stored": [thread.lines.0, thread.lines.1],
         "state": resolved.state.as_str(),
-        "moved": resolved.state != State::Orphaned && resolved.lines != thread.lines,
+        "cols": resolved.cols.map(|(a, b)| json!([a, b])),
+        "moved": resolved.state != State::Orphaned && (resolved.lines, resolved.cols) != (thread.lines, thread.cols),
         "status": status.key(),
         "resolved": thread.resolved,
-        "anchor": thread.anchor,
+        "anchor": thread.quote(),
         "was": thread.was,
         "messages": messages,
     })
@@ -417,6 +444,11 @@ fn render_thread_text(out: &mut String, thread: &Thread, resolved: anchor::Resol
     out.push_str(&format!("### {} · {place} · {}\n", thread.label(), status.label()));
     for line in &thread.anchor {
         out.push_str(&format!("> {line}\n").replace("> \n", ">\n"));
+    }
+    if thread.cols.is_some() {
+        for line in thread.quote() {
+            out.push_str(&format!("selected: {line}\n"));
+        }
     }
     for line in thread.was.iter().flatten() {
         out.push_str(&format!("was: {line}\n"));
@@ -469,11 +501,13 @@ fn list(store: &Store, doc: &Path, awaiting: Option<Who>, json: bool) -> Result<
         (format!("coauthor reply {word} ID --edited 6,10-12 TEXT"), "reply after changing the document"),
         (format!("coauthor reply {word} ID --no-edit TEXT"), "reply without changing the document"),
         (format!("coauthor move {word} ID A-B"), "re-anchor a thread to lines A-B"),
+        (format!("coauthor move {word} ID A-B --text TEXT"), "re-anchor a thread to TEXT within lines A-B"),
         (format!("coauthor done {word}"), "end the round"),
     ] {
         out.push_str(&format!("    {command}\n        {what}\n"));
     }
     out.push_str("\nIDs look like t3; line ranges are 1-based and inclusive, in the document as it is now.\n");
+    out.push_str("A thread with `selected:` is about that text only; the `>` lines are the lines it is in.\n");
     // Found in a live run: a headless agent may be allowed only commands that
     // start with `coauthor`, and a chain or a leading line continuation is denied.
     out.push_str(
@@ -526,20 +560,36 @@ fn reply(store: &Store, doc: &Path, id: &str, edited: Option<&str>, words: &[Str
     snapshot_after(store, &canonical, &file, revision, json, json!({ "message": message_id }), message)
 }
 
-fn move_thread(store: &Store, doc: &Path, id: &str, range: &str, json: bool) -> Result<String> {
+fn move_thread(
+    store: &Store,
+    doc: &Path,
+    id: &str,
+    range: &str,
+    text: Option<&str>,
+    cols: Option<&str>,
+    json: bool,
+) -> Result<String> {
     let canonical = store::canonical_doc(doc)?;
     let id = parse_id(id)?;
-    let lines = parse_lines(range)?;
-    let (_, file, revision) = store.update(&canonical, |file| {
-        let anchor = slice(&require_document(&canonical)?, lines)?;
-        let thread = find_thread(file, id)?;
-        if anchor != thread.anchor && thread.was.is_none() {
-            thread.was = Some(std::mem::take(&mut thread.anchor));
+    let range = parse_lines(range)?;
+    let (lines, file, revision) = store.update(&canonical, |file| {
+        let doc = require_document(&canonical)?;
+        let (mut lines, mut anchor) = (range, slice(&doc, range)?);
+        let mut cols = parse_cols(cols, &anchor)?;
+        if let Some(text) = text {
+            let ((first, last), found) = anchor::locate(&anchor, &format::split_lines(text).join("\n"))
+                .ok_or_else(|| format!("--text must occur exactly once in lines {}-{}", range.0, range.1))?;
+            lines = (range.0 + first as u32, range.0 + last as u32);
+            anchor = slice(&doc, lines)?;
+            cols = Some(found);
         }
-        thread.anchor = anchor;
-        thread.lines = lines;
-        thread.drifted = false;
-        Ok(())
+        let thread = find_thread(file, id)?;
+        let old = thread.quote();
+        (thread.lines, thread.cols, thread.anchor, thread.drifted) = (lines, cols, anchor, false);
+        if thread.quote() != old && thread.was.is_none() {
+            thread.was = Some(old);
+        }
+        Ok(lines)
     })?;
     let text = format!("t{id} anchored to lines {}-{}", lines.0, lines.1);
     snapshot_after(store, &canonical, &file, revision, json, json!({ "thread": format!("t{id}") }), text)
@@ -557,9 +607,13 @@ fn done(store: &Store, doc: &Path, json: bool) -> Result<String> {
                 State::Drifted => drifted.push(thread.label()),
                 State::Anchored => {}
             }
-            if resolved.state != State::Orphaned && resolved.lines != thread.lines {
-                moved.push(thread.label());
-                thread.lines = resolved.lines;
+            if resolved.state != State::Orphaned {
+                if (resolved.lines, resolved.cols) != (thread.lines, thread.cols) {
+                    moved.push(thread.label());
+                }
+                // The lines around a drifted selection changed; keep the new ones to re-find it by.
+                thread.anchor = slice(&lines, resolved.lines)?;
+                (thread.lines, thread.cols) = (resolved.lines, resolved.cols);
             }
             thread.drifted = resolved.state == State::Drifted;
         }
@@ -580,6 +634,7 @@ fn comment_new(
     store: &Store,
     doc: &Path,
     range: &str,
+    cols: Option<&str>,
     anchor_text: Option<&str>,
     words: &[String],
     json: bool,
@@ -603,11 +658,13 @@ fn comment_new(
         }
         None => slice(&require_document(&canonical)?, lines)?,
     };
+    let cols = parse_cols(cols, &anchor)?;
     let (id, file, revision) = store.update(&canonical, |file| {
         let id = file.next_id();
         file.sections.push(Section::Thread(Thread {
             id,
             lines,
+            cols,
             drifted: false,
             resolved: false,
             anchor,
@@ -668,25 +725,36 @@ fn sync(store: &Store, doc: &Path, anchors: &str, json: bool) -> Result<String> 
     let mut wanted = Vec::new();
     for entry in entries {
         let id = entry["id"].as_str().ok_or("each anchor needs an \"id\" string")?;
-        let pair = entry["lines"].as_array().filter(|pair| pair.len() == 2);
-        let numbers = pair.and_then(|pair| Some((pair[0].as_u64()?, pair[1].as_u64()?)));
-        let (a, b) = numbers.ok_or("each anchor needs \"lines\": [A, B]")?;
+        let numbers = |key: &str| {
+            let pair = entry[key].as_array().filter(|pair| pair.len() == 2)?;
+            Some((pair[0].as_u64()?, pair[1].as_u64()?))
+        };
+        let (a, b) = numbers("lines").ok_or("each anchor needs \"lines\": [A, B]")?;
         let lines = (u32::try_from(a).unwrap_or(0), u32::try_from(b).unwrap_or(0));
         if lines.0 < 1 || lines.0 > lines.1 {
             return Err(format!("invalid lines [{a}, {b}] for {id}"));
         }
-        wanted.push((parse_id(id)?, lines));
+        let cols = if entry["cols"].is_null() {
+            None
+        } else {
+            let (a, b) = numbers("cols").ok_or("\"cols\" must be [A, B]")?;
+            Some((u32::try_from(a).unwrap_or(0), u32::try_from(b).unwrap_or(0)))
+        };
+        wanted.push((parse_id(id)?, lines, cols));
     }
     let (result, file, revision) = store.update(&canonical, |file| {
         let doc = require_document(&canonical)?;
         let (mut synced, mut skipped) = (Vec::new(), Vec::new());
-        for (id, lines) in wanted {
+        for (id, lines, cols) in wanted {
             let (Some(thread), Ok(anchor)) = (file.thread_mut(id), slice(&doc, lines)) else {
                 skipped.push(format!("t{id}"));
                 continue;
             };
-            thread.lines = lines;
-            thread.anchor = anchor;
+            if cols.is_some_and(|cols| format::select(&anchor, cols).is_none()) {
+                skipped.push(format!("t{id}"));
+                continue;
+            }
+            (thread.lines, thread.cols, thread.anchor) = (lines, cols, anchor);
             synced.push(format!("t{id}"));
         }
         Ok(json!({ "synced": synced, "skipped": skipped }))

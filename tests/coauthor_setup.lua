@@ -47,7 +47,7 @@ function H.doc(name, lines)
   return path
 end
 
--- Anchor marks by thread id: { first, last, hl }.
+-- Anchor marks by thread id: { first, last, hl, cols, text_hl }; columns are 1-based and inclusive.
 function H.marks(buf)
   local found = {}
   for _, mark in ipairs(api.nvim_buf_get_extmarks(buf, H.ns, 0, -1, { details = true })) do
@@ -55,6 +55,7 @@ function H.marks(buf)
     if details.virt_text then
       found[details.virt_text[1][1]] = {
         first = mark[2] + 1, last = details.end_row + 1, hl = details.number_hl_group, id_hl = details.virt_text[1][2],
+        cols = { mark[3] + 1, details.end_col }, text_hl = details.hl_group,
       }
     end
   end

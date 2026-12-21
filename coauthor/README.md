@@ -53,6 +53,7 @@ coauthor list DOC [--awaiting ai|me]          # rules, commands, threads; read-o
 coauthor reply DOC t1 --edited 6,10-12 TEXT   # reply after editing the document
 coauthor reply DOC t1 --no-edit TEXT          # reply without editing it
 coauthor move DOC t1 12-14                    # re-anchor to lines of DOC as it is now
+coauthor move DOC t1 12-14 --text "two weeks" # re-anchor to that text within those lines
 coauthor done DOC                             # end the round; re-find and save anchors
 ```
 
@@ -60,14 +61,25 @@ Editor-facing (Neovim always adds `--json`):
 
 ```sh
 coauthor comment DOC --lines 12-14 [--anchor-text TEXT] MESSAGE   # new thread
+coauthor comment DOC --lines 12-12 --cols 19-27 MESSAGE           # new thread on characters
 coauthor comment DOC --thread t1 MESSAGE                          # user reply
 coauthor resolve DOC t1
 coauthor sync DOC --anchors '[{"id":"t1","lines":[12,14]}]'       # or --anchors - (stdin)
+coauthor move DOC t1 12-12 --cols 19-27
 coauthor round DOC open
 ```
 
 Status is derived from the last message: `**me:**` means awaiting ai, `**ai:**`
 awaiting me; `resolved` is the only stored status.
+
+### Columns
+
+`--cols A-B` (and `"cols": [A, B]` in `sync`) narrows a thread to characters: A is
+the byte column where they start on the first line, B where they end on the last,
+1-based and inclusive, as Neovim's `col()` counts. On several lines B can be below
+A; 0 ends before the last line's first character. `--anchor-text` is still the
+whole lines. JSON reports the selected text as `anchor`; `list` prints it as
+`selected:` below the lines it is in.
 
 ## Anchoring
 
@@ -77,6 +89,10 @@ awaiting me; `resolved` is the only stored status.
 2. the exact text is found elsewhere: **anchored** there, or with several
    matches the nearest one, **drifted** (kept until accepted with `move`);
 3. otherwise **orphaned**, keeping the last-known lines.
+
+A thread on characters is re-found by its whole lines. If those were edited, but
+the selected text still occurs exactly once in the stored lines, it is **drifted**
+there; it is never searched for elsewhere.
 
 `list` only reports; `done` saves. `move` keeps the original anchor text as
 `was:` until the thread is resolved.
@@ -100,9 +116,9 @@ round: open -->
 ```
 
 - `round:` is `none` (never submitted), `open` or `done`.
-- A thread header is `## tN · lines A-B`, optionally followed by `· drifted`
-  and `· resolved`.
-- `>` lines hold the anchor text; `was:` lines the anchor text from before the
+- A thread header is `## tN · lines A-B`, optionally followed by `· cols A-B`,
+  `· drifted` and `· resolved`.
+- `>` lines hold the anchor text, whole lines even with `cols`; `was:` lines the anchor text from before the
   first re-anchor, kept until the thread is resolved.
 - Messages are `**me:**` or `**ai:**`, append-only. A continuation line that
   would read as structure (`## `, `**me:**`, `**ai:**`, or a leading `\`) is

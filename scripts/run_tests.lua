@@ -8,6 +8,7 @@ local suites = {
   -- Builds the CLI that the Neovim coauthor tests below drive.
   { 'coauthor', { 'cargo', 'test', '--manifest-path', 'coauthor/Cargo.toml', '--locked' } },
   { 'coauthor', 'NONE', 'tests/coauthor.lua' },
+  { 'coauthor', 'NONE', 'tests/coauthor_chars.lua' },
   { 'coauthor', 'NONE', 'tests/coauthor_views.lua' },
   { 'coauthor', 'NONE', 'tests/coauthor_rounds.lua' },
   { 'coauthor', 'NONE', 'tests/coauthor_reanchor.lua' },
