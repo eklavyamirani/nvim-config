@@ -325,6 +325,53 @@ fn sync_saves_editor_positions_and_text() {
 }
 
 #[test]
+fn comments_on_characters() {
+    let env = setup();
+    let doc = "docs/rollout.md";
+    let state = env.json(&["comment", doc, "--lines", "3-3", "--cols", "19-27", "too vague"]);
+    let t1 = thread(&state, "t1");
+    assert_eq!(t1["anchor"], serde_json::json!(["two weeks"]));
+    assert_eq!((&t1["lines"], &t1["cols"]), (&serde_json::json!([3, 3]), &serde_json::json!([19, 27])));
+    let state = env.json(&["comment", doc, "--lines", "4-5", "--cols", "10-4", "across lines"]);
+    assert_eq!(thread(&state, "t2")["anchor"], serde_json::json!(["Monday.", "Ship"]));
+    let state = env.json(&["comment", doc, "--lines", "5-5", "whole line"]);
+    assert_eq!(thread(&state, "t3")["cols"], Value::Null);
+    let text = env.ok(&["list", doc]);
+    let shown =
+        "### t1 · lines 3-3 · awaiting ai\n> The rollout takes two weeks.\nselected: two weeks\n\n**me:** too vague";
+    assert!(text.contains(shown), "{text}");
+
+    assert!(env.fails(&["comment", doc, "--lines", "3-3", "--cols", "20-99", "x"]).contains("do not select"));
+    assert!(env.fails(&["comment", doc, "--lines", "3-3", "--cols", "5", "x"]).contains("invalid columns"));
+    assert!(!env.run(&["comment", doc, "--thread", "t1", "--cols", "1-2", "x"]).status.success());
+
+    // The editor's positions, then a line moved and a line edited by an agent.
+    let anchors = r#"[{"id":"t1","lines":[3,3],"cols":[5,11]},{"id":"t2","lines":[4,4],"cols":[4,99]}]"#;
+    let state = env.json(&["sync", doc, "--anchors", anchors]);
+    assert_eq!(thread(&state, "t1")["anchor"], serde_json::json!(["rollout"]));
+    assert_eq!(state["result"]["skipped"], serde_json::json!(["t2"]));
+    env.write_doc(doc, "# Rollout\n\nOur rollout takes a while.\nNew.\nWe start Monday.\nShip it.\n");
+    let state = env.json(&["done", doc]);
+    let t1 = thread(&state, "t1");
+    assert_eq!((&t1["state"], &t1["cols"]), (&"drifted".into(), &serde_json::json!([5, 11])));
+    let t2 = thread(&state, "t2");
+    assert_eq!((&t2["state"], &t2["lines"]), (&"anchored".into(), &serde_json::json!([5, 6])));
+    assert!(threads_file(&env).contains("## t1 · lines 3-3 · cols 5-11 · drifted\n> Our rollout takes a while.\n"));
+
+    // Accepting the same text adds no was:; other text does.
+    let state = env.json(&["move", doc, "t1", "3-3", "--cols", "5-11"]);
+    assert_eq!((&thread(&state, "t1")["state"], &thread(&state, "t1")["was"]), (&"anchored".into(), &Value::Null));
+    let state = env.json(&["move", doc, "t1", "1-6", "--text", "a while"]);
+    let t1 = thread(&state, "t1");
+    assert_eq!((&t1["lines"], &t1["cols"]), (&serde_json::json!([3, 3]), &serde_json::json!([19, 25])));
+    assert_eq!(t1["was"], serde_json::json!(["rollout"]));
+    assert!(env.fails(&["move", doc, "t1", "1-6", "--text", "start\nMonday"]).contains("exactly once"));
+    assert!(env.fails(&["move", doc, "t1", "1-6", "--text", "i"]).contains("exactly once"));
+    let state = env.json(&["move", doc, "t1", "3-3"]);
+    assert_eq!(thread(&state, "t1")["cols"], Value::Null, "plain lines drop the columns");
+}
+
+#[test]
 fn concurrent_processes_never_lose_a_comment() {
     let env = setup();
     let processes = 6;

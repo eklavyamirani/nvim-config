@@ -83,12 +83,16 @@ pub struct Thread {
     pub id: u32,
     /// 1-based, inclusive.
     pub lines: (u32, u32),
+    /// The commented characters, for a thread on less than whole lines: the byte
+    /// column where they start on the first line and end on the last (1-based,
+    /// inclusive; an end of 0 stops before the last line's first character).
+    pub cols: Option<(u32, u32)>,
     /// Re-found by the ladder among several matches; unconfirmed until accepted.
     pub drifted: bool,
     pub resolved: bool,
-    /// Anchor text, one entry per document line.
+    /// Anchor text, one entry per document line; whole lines even with `cols`.
     pub anchor: Vec<String>,
-    /// Anchor text before the first re-anchor, kept until the thread is resolved.
+    /// Commented text before the first re-anchor, kept until the thread is resolved.
     pub was: Option<Vec<String>>,
     pub messages: Vec<Message>,
 }
@@ -96,6 +100,11 @@ pub struct Thread {
 impl Thread {
     pub fn label(&self) -> String {
         format!("t{}", self.id)
+    }
+
+    /// The commented text: the selected characters, or the whole anchor lines.
+    pub fn quote(&self) -> Vec<String> {
+        self.cols.and_then(|cols| select(&self.anchor, cols)).unwrap_or_else(|| self.anchor.clone())
     }
 }
 
@@ -167,12 +176,16 @@ impl std::fmt::Display for ParseError {
     }
 }
 
-/// Parses `## t12 · lines 3-5` (plus flags) into (id, lines, drifted, resolved).
-fn parse_thread_header(line: &str) -> Option<(u32, (u32, u32), bool, bool)> {
-    let mut parts = line.strip_prefix("## t")?.split(SEP);
+/// Parses `## t12 · lines 3-5` (plus columns and flags) into a thread without text.
+fn parse_thread_header(line: &str) -> Option<Thread> {
+    let mut parts = line.strip_prefix("## t")?.split(SEP).peekable();
     let id = parse_number(parts.next()?)?;
     let range = parts.next()?.strip_prefix("lines ")?;
     let lines = parse_range(range)?;
+    let cols = match parts.next_if(|part| part.starts_with("cols ")) {
+        Some(part) => Some(parse_cols(part.strip_prefix("cols ")?)?),
+        None => None,
+    };
     let (mut drifted, mut resolved) = (false, false);
     for flag in parts {
         match flag {
@@ -181,7 +194,7 @@ fn parse_thread_header(line: &str) -> Option<(u32, (u32, u32), bool, bool)> {
             _ => return None,
         }
     }
-    Some((id, lines, drifted, resolved))
+    Some(Thread { id, lines, cols, drifted, resolved, anchor: Vec::new(), was: None, messages: Vec::new() })
 }
 
 fn parse_number(text: &str) -> Option<u32> {
@@ -196,6 +209,13 @@ pub fn parse_range(text: &str) -> Option<(u32, u32)> {
     let (a, b) = text.split_once('-')?;
     let (a, b) = (parse_number(a)?, parse_number(b)?);
     (a >= 1 && a <= b).then_some((a, b))
+}
+
+/// Parses `A-B` columns. They may belong to different lines, so B can be below A.
+pub fn parse_cols(text: &str) -> Option<(u32, u32)> {
+    let (a, b) = text.split_once('-')?;
+    let (a, b) = (parse_number(a)?, parse_number(b)?);
+    (a >= 1).then_some((a, b))
 }
 
 fn message_start(line: &str) -> Option<(Author, &str)> {
@@ -218,7 +238,7 @@ fn needs_escape(line: &str) -> bool {
 }
 
 fn parse_thread(lines: &[&str]) -> Option<Thread> {
-    let (id, range, drifted, resolved) = parse_thread_header(lines.first()?)?;
+    let header = parse_thread_header(lines.first()?)?;
     let mut rest = lines[1..].iter().peekable();
     let mut anchor = Vec::new();
     while let Some(line) = rest.peek() {
@@ -226,7 +246,7 @@ fn parse_thread(lines: &[&str]) -> Option<Thread> {
         anchor.push(text.strip_prefix(' ').unwrap_or(text).to_string());
         rest.next();
     }
-    if anchor.is_empty() {
+    if anchor.is_empty() || header.cols.is_some_and(|cols| select(&anchor, cols).is_none()) {
         return None;
     }
     let mut was = Vec::new();
@@ -255,7 +275,7 @@ fn parse_thread(lines: &[&str]) -> Option<Thread> {
         })
         .collect();
     let was = (!was.is_empty()).then_some(was);
-    Some(Thread { id, lines: range, drifted, resolved, anchor, was, messages })
+    Some(Thread { anchor, was, messages, ..header })
 }
 
 pub fn parse(text: &str) -> Result<ThreadsFile, ParseError> {
@@ -326,6 +346,9 @@ pub fn render(file: &ThreadsFile) -> String {
 
 fn render_thread(out: &mut String, thread: &Thread) {
     let _ = write!(out, "## t{}{SEP}lines {}-{}", thread.id, thread.lines.0, thread.lines.1);
+    if let Some((a, b)) = thread.cols {
+        let _ = write!(out, "{SEP}cols {a}-{b}");
+    }
     if thread.drifted {
         let _ = write!(out, "{SEP}drifted");
     }
@@ -385,6 +408,20 @@ pub fn split_lines(text: &str) -> Vec<String> {
     text.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line).to_string()).collect()
 }
 
+/// The text of `lines` between two byte columns (see [`Thread::cols`]), or
+/// `None` when they are out of range, split a character or select nothing.
+pub fn select(lines: &[String], (a, b): (u32, u32)) -> Option<Vec<String>> {
+    let (start, end) = (a.checked_sub(1)? as usize, b as usize);
+    let (first, rest) = lines.split_first()?;
+    let Some((last, middle)) = rest.split_last() else {
+        return first.get(start..end).filter(|text| !text.is_empty()).map(|text| vec![text.to_string()]);
+    };
+    let mut selected = vec![first.get(start..)?.to_string()];
+    selected.extend_from_slice(middle);
+    selected.push(last.get(..end)?.to_string());
+    Some(selected)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,6 +430,7 @@ mod tests {
         Thread {
             id,
             lines: (12, 14),
+            cols: None,
             drifted: false,
             resolved: false,
             anchor: vec!["The rollout takes two weeks.".into()],
@@ -454,6 +492,37 @@ round: open -->
         let rendered = render(&file);
         assert_eq!(parse(&rendered).unwrap(), file, "rendered:\n{rendered}");
         assert_eq!(render(&parse(&rendered).unwrap()), rendered);
+    }
+
+    #[test]
+    fn columns_round_trip() {
+        let mut file = ThreadsFile::new("/d.md");
+        let mut chars = thread(1);
+        chars.lines = (12, 12);
+        chars.cols = Some((19, 27));
+        assert_eq!(chars.quote(), ["two weeks"]);
+        let mut flagged = chars.clone();
+        (flagged.id, flagged.drifted, flagged.resolved) = (2, true, true);
+        file.sections = vec![Section::Thread(chars), Section::Thread(flagged)];
+        let rendered = render(&file);
+        assert!(rendered.contains("## t1 · lines 12-12 · cols 19-27\n> The rollout takes two weeks.\n"), "{rendered}");
+        assert!(rendered.contains("## t2 · lines 12-12 · cols 19-27 · drifted · resolved\n"), "{rendered}");
+        assert_eq!(parse(&rendered).unwrap(), file);
+        // Columns outside the anchor text do not parse, so the section is kept verbatim.
+        assert_eq!(parse(&rendered.replace("19-27", "19-99")).unwrap().raw_sections().count(), 2);
+    }
+
+    #[test]
+    fn selecting_columns() {
+        let lines: Vec<String> = ["one é", "", "two"].map(String::from).to_vec();
+        assert_eq!(select(&lines[..1], (1, 3)).unwrap(), ["one"]);
+        assert_eq!(select(&lines[..1], (5, 6)).unwrap(), ["é"]);
+        assert_eq!(select(&lines[..1], (5, 5)), None, "splits a character");
+        assert_eq!(select(&lines[..1], (3, 2)), None, "empty");
+        assert_eq!(select(&lines[..1], (0, 2)), None);
+        assert_eq!(select(&lines, (5, 1)).unwrap(), ["é", "", "t"]);
+        assert_eq!(select(&lines[..2], (7, 0)).unwrap(), ["", ""], "just the line break");
+        assert_eq!(select(&lines, (5, 4)), None);
     }
 
     #[test]

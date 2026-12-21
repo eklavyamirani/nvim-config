@@ -13,6 +13,7 @@ fn thread(id: u32, text: &str) -> Thread {
     Thread {
         id,
         lines: (1, 1),
+        cols: None,
         drifted: false,
         resolved: false,
         anchor: vec!["# Title".into()],

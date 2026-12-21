@@ -93,25 +93,49 @@ local function eligible(buf)
   return api.nvim_buf_is_valid(buf) and vim.bo[buf].buftype == '' and name ~= '' and not name:find('^%a+://')
 end
 
--- Range (1-based, inclusive) an anchor's extmark covers now, or nil once its text is gone.
+-- Lines and byte columns (1-based, inclusive) an anchor's extmark covers now, or nil once its text is gone.
 local function mark_range(buf, mark)
   local found = api.nvim_buf_get_extmark_by_id(buf, ns, mark, { details = true })
   if not found[1] or found[3].invalid then return nil end
   local first, last = found[1] + 1, (found[3].end_row or found[1]) + 1
   if last < first then return nil end
-  return first, last
+  return first, last, found[2] + 1, found[3].end_col or 0
 end
 M.mark_range = mark_range
 
-local function place(buf, doc, thread, first, last)
+-- Where a thread's anchor is in the buffer now: { first, last, cols = { a, b } },
+-- `cols` only for a thread on characters. Nil without a live anchor.
+local function range_of(buf, thread)
+  local doc = docs[buf]
+  local mark = doc and doc.marks[thread.id]
+  if not mark then return nil end
+  local first, last, a, b = mark_range(buf, mark)
+  return first and { first, last, cols = thread.cols and { a, b } or nil } or nil
+end
+
+local function describe(range)
+  local lines = ('lines %d-%d'):format(range[1], range[2])
+  return range.cols and ('%s, cols %d-%d'):format(lines, range.cols[1], range.cols[2]) or lines
+end
+
+-- The CLI's --cols flag for a range, empty for whole lines.
+local function cols_args(range)
+  return range.cols and { '--cols', range.cols[1] .. '-' .. range.cols[2] } or {}
+end
+
+local function place(buf, doc, thread, range)
+  local first, last, cols = range[1], range[2], range.cols
   local count = api.nvim_buf_line_count(buf)
   if first > count then return end
   last = math.min(last, count)
-  local end_line = api.nvim_buf_get_lines(buf, last - 1, last, false)[1] or ''
-  doc.marks[thread.id] = api.nvim_buf_set_extmark(buf, ns, first - 1, 0, {
+  local first_length = #api.nvim_buf_get_lines(buf, first - 1, first, false)[1]
+  local last_length = #api.nvim_buf_get_lines(buf, last - 1, last, false)[1]
+  local start_col = cols and math.min(cols[1] - 1, first_length) or 0
+  doc.marks[thread.id] = api.nvim_buf_set_extmark(buf, ns, first - 1, start_col, {
     id = doc.marks[thread.id],
     end_row = last - 1,
-    end_col = #end_line,
+    end_col = cols and math.min(cols[2], last_length) or last_length,
+    hl_group = cols and status_hl[thread.status] or nil,
     number_hl_group = status_hl[thread.status],
     virt_text = { { thread.id, 'CoauthorId' } },
     virt_text_pos = 'eol',
@@ -146,12 +170,12 @@ local function apply(buf, snapshot, opts)
     if thread.status == 'resolved' then
       unmark(buf, doc, thread.id)
     elseif range then
-      place(buf, doc, thread, range[1], range[2])
+      place(buf, doc, thread, range)
     elseif doc.marks[thread.id] then
-      local first, last = mark_range(buf, doc.marks[thread.id])
-      if first then place(buf, doc, thread, first, last) end
+      local current = range_of(buf, thread)
+      if current then place(buf, doc, thread, current) end
     elseif thread.state ~= 'orphaned' and not doc.locked then
-      place(buf, doc, thread, thread.lines[1], thread.lines[2])
+      place(buf, doc, thread, { thread.lines[1], thread.lines[2], cols = thread.cols })
     end
   end
   for id in pairs(doc.marks) do
@@ -222,26 +246,48 @@ end
 
 function M.enabled(buf) return docs[(buf == nil or buf == 0) and api.nvim_get_current_buf() or buf] ~= nil end
 
--- The anchored thread covering `row` (1-based); the narrowest when anchors nest.
-function M.thread_at(buf, row)
+-- How many columns `col` (0-based) on `row` is away from the characters in `range`.
+local function distance(range, row, col)
+  local before = row == range[1] and range.cols[1] - 1 - col or 0
+  local after = row == range[2] and col + 1 - range.cols[2] or 0
+  return math.max(before, after, 0)
+end
+
+-- The anchored thread at `row` (1-based) and `col` (0-based): one on the
+-- characters there, else one on the whole line, else the nearest characters on
+-- the line. The narrowest when anchors nest.
+function M.thread_at(buf, row, col)
   local doc = docs[buf]
   if not doc then return nil end
-  local best, span
-  for id, mark in pairs(doc.marks) do
-    local first, last = mark_range(buf, mark)
-    if first and first <= row and row <= last and (not span or last - first < span) then
-      best, span = doc.by_id[id], last - first
+  local best, best_key
+  for id in pairs(doc.marks) do
+    local thread = doc.by_id[id]
+    local range = range_of(buf, thread)
+    if range and range[1] <= row and row <= range[2] then
+      local away = range.cols and distance(range, row, col or 0)
+      local width = range.cols and range.cols[2] - range.cols[1] or 0
+      local key = { not away and 1 or away == 0 and 0 or 2, away or 0, range[2] - range[1], width, tonumber(id:sub(2)) }
+      local smaller = not best_key
+      for i = 1, best_key and #key or 0 do
+        if key[i] ~= best_key[i] then smaller = key[i] < best_key[i] break end
+      end
+      if smaller then best, best_key = thread, key end
     end
   end
   return best
 end
 
+local function thread_at_cursor(buf)
+  local cursor = api.nvim_win_get_cursor(0)
+  return M.thread_at(buf, cursor[1], cursor[2])
+end
+
 -- Current anchor positions as `coauthor sync` expects them.
 local function anchors(buf)
   local doc, list = docs[buf], {}
-  for id, mark in pairs(doc.marks) do
-    local first, last = mark_range(buf, mark)
-    if first then table.insert(list, { id = id, lines = { first, last } }) end
+  for id in pairs(doc.marks) do
+    local range = range_of(buf, doc.by_id[id])
+    if range then table.insert(list, { id = id, lines = { range[1], range[2] }, cols = range.cols }) end
   end
   table.sort(list, function(a, b) return tonumber(a.id:sub(2)) < tonumber(b.id:sub(2)) end)
   return list
@@ -261,26 +307,34 @@ function M.sync(buf, callback)
   end, { stdin = vim.json.encode(list) })
 end
 
+-- The Visual selection as a range, leaving Visual mode. A characterwise one has
+-- columns unless it covers its lines entirely; linewise and blockwise are lines.
 local function selection()
-  local a, b = vim.fn.getpos('v')[2], vim.fn.getpos('.')[2]
+  local from, to = vim.fn.getpos('v'), vim.fn.getpos('.')
+  local range = { math.min(from[2], to[2]), math.max(from[2], to[2]) }
+  if vim.fn.mode() == 'v' then
+    local parts = vim.fn.getregionpos(from, to, { type = 'v' })
+    local first, last = vim.fn.getline(range[1]), vim.fn.getline(range[2])
+    local a, b = parts[1][1][3], parts[#parts][2][3]
+    -- 0 stands for the position after the last character.
+    if a == 0 then a = #first + 1 end
+    local whole = a == 1 and b == #last
+    local empty = range[1] == range[2] and a > b
+    if not whole and not empty then range.cols = { a, b } end
+  end
   api.nvim_feedkeys(api.nvim_replace_termcodes('<Esc>', true, false, true), 'nx', false)
-  return math.min(a, b), math.max(a, b)
+  return range
 end
 
 -- `<leader>tc`: a new thread on the line or selection, or, in normal mode with
 -- the cursor inside an anchor, a reply to that thread.
 function M.comment(mode)
   local buf = api.nvim_get_current_buf()
-  local first, last
-  if mode == 'visual' then
-    first, last = selection()
-  else
-    first = api.nvim_win_get_cursor(0)[1]
-    last = first
-  end
+  local row = api.nvim_win_get_cursor(0)[1]
+  local range = mode == 'visual' and selection() or { row, row }
   if not M.enable(buf) then return end
   local doc = docs[buf]
-  local thread = mode ~= 'visual' and M.thread_at(buf, first) or nil
+  local thread = mode ~= 'visual' and thread_at_cursor(buf) or nil
   if thread then
     vim.ui.input({ prompt = ('Reply to %s: '):format(thread.id) }, function(text)
       if not text or vim.trim(text) == '' then return end
@@ -291,18 +345,21 @@ function M.comment(mode)
   -- Anchor text comes from the buffer: mid-round, or with unsaved edits, the
   -- file on disk is not what the user selected. A provisional extmark follows
   -- the lines while the prompt and the CLI call are pending.
+  local first, last, cols = range[1], range[2], range.cols
   local lines = api.nvim_buf_get_lines(buf, first - 1, last, false)
-  local pending = api.nvim_buf_set_extmark(buf, ns, first - 1, 0,
-    { end_row = last - 1, end_col = #lines[#lines], invalidate = true })
+  local pending = api.nvim_buf_set_extmark(buf, ns, first - 1, cols and cols[1] - 1 or 0,
+    { end_row = last - 1, end_col = cols and cols[2] or #lines[#lines], invalidate = true })
   local function drop() pcall(api.nvim_buf_del_extmark, buf, ns, pending) end
-  vim.ui.input({ prompt = ('Comment on lines %d-%d: '):format(first, last) }, function(text)
+  vim.ui.input({ prompt = ('Comment on %s: '):format(describe(range)) }, function(text)
     if not text or vim.trim(text) == '' then return drop() end
-    M.run({ 'comment', doc.path, '--lines', first .. '-' .. last, '--anchor-text=' .. table.concat(lines, '\n'),
-      '--', text }, function(snapshot)
-      local a, b = mark_range(buf, pending)
+    local args = { 'comment', doc.path, '--lines', first .. '-' .. last, '--anchor-text=' .. table.concat(lines, '\n') }
+    vim.list_extend(vim.list_extend(args, cols_args(range)), { '--', text })
+    M.run(args, function(snapshot)
+      local now_first, now_last, a, b = mark_range(buf, pending)
       drop()
       local id = snapshot.result and snapshot.result.thread
-      apply(buf, snapshot, { place = id and a and { [id] = { a, b } } or nil })
+      local now = now_first and { now_first, now_last, cols = cols and { a, b } or nil }
+      apply(buf, snapshot, { place = id and now and { [id] = now } or nil })
     end, { on_error = function(message)
       drop()
       notify(message, vim.log.levels.ERROR)
@@ -310,32 +367,38 @@ function M.comment(mode)
   end)
 end
 
--- `]n` / `[n`: the next or previous anchor start, wrapping like 'wrapscan'.
+-- `]n` / `[n`: the next or previous anchor start, wrapping like 'wrapscan'. A
+-- thread on whole lines starts anywhere on its first line.
 function M.jump(direction)
   local buf = api.nvim_get_current_buf()
   local doc = docs[buf]
   if not doc then return notify('off for this buffer (:Coauthor)') end
   local starts = {}
-  for _, mark in pairs(doc.marks) do
-    local first = mark_range(buf, mark)
-    if first then table.insert(starts, first) end
+  for id in pairs(doc.marks) do
+    local range = range_of(buf, doc.by_id[id])
+    if range then table.insert(starts, { range[1], range.cols and range.cols[1] - 1 }) end
   end
   if #starts == 0 then return notify('no anchored threads') end
-  table.sort(starts)
-  local row = api.nvim_win_get_cursor(0)[1]
+  table.sort(starts, function(a, b)
+    if a[1] ~= b[1] then return a[1] < b[1] end
+    return (a[2] or 0) < (b[2] or 0)
+  end)
+  local row, col = unpack(api.nvim_win_get_cursor(0))
+  -- Negative before the cursor, positive after it.
+  local function side(start) return start[1] ~= row and start[1] - row or (start[2] or col) - col end
   local target
   if direction > 0 then
-    for _, first in ipairs(starts) do
-      if first > row then target = first break end
+    for _, start in ipairs(starts) do
+      if side(start) > 0 then target = start break end
     end
     target = target or (vim.o.wrapscan and starts[1])
   else
     for i = #starts, 1, -1 do
-      if starts[i] < row then target = starts[i] break end
+      if side(starts[i]) < 0 then target = starts[i] break end
     end
     target = target or (vim.o.wrapscan and starts[#starts])
   end
-  if target then api.nvim_win_set_cursor(0, { target, 0 }) end
+  if target then api.nvim_win_set_cursor(0, { target[1], target[2] or 0 }) end
 end
 
 -- ---------------------------------------------------------------- views
@@ -346,7 +409,7 @@ function M.orphans(buf)
   local doc, list = docs[buf], {}
   if not doc then return list end
   for _, thread in ipairs(doc.threads) do
-    if thread.status ~= 'resolved' and not (doc.marks[thread.id] and mark_range(buf, doc.marks[thread.id])) then
+    if thread.status ~= 'resolved' and not range_of(buf, thread) then
       table.insert(list, thread)
     end
   end
@@ -364,8 +427,8 @@ local status_label = { awaiting_me = 'awaiting me', awaiting_ai = 'awaiting ai',
 
 -- Markdown for one thread. `range` is where its anchor is in the buffer now.
 local function thread_lines(thread, range)
-  local place = range and ('lines %d-%d'):format(range[1], range[2]) or ('was line %d'):format(thread.lines[1])
-  local header = ('## %s · %s · %s'):format(thread.id, place, status_label[thread.status])
+  local where = range and describe(range) or ('was line %d'):format(thread.lines[1])
+  local header = ('## %s · %s · %s'):format(thread.id, where, status_label[thread.status])
   if range and thread.state == 'drifted' then header = header .. ' · drifted' end
   local lines = { header }
   for _, line in ipairs(thread.anchor) do table.insert(lines, line == '' and '>' or '> ' .. line) end
@@ -379,17 +442,9 @@ local function thread_lines(thread, range)
   return lines
 end
 
-local function range_of(buf, thread)
-  local doc = docs[buf]
-  local mark = doc and doc.marks[thread.id]
-  if not mark then return nil end
-  local first, last = mark_range(buf, mark)
-  return first and { first, last } or nil
-end
-
--- The side split's text for the thread at the cursor (or `thread`), with the
+-- The side split's text for `thread` (or the one at `row` and `col`), with the
 -- pinned Needs anchor section on top. Returns lines and a line -> thread id map.
-function M.render(buf, row, thread)
+function M.render(buf, row, thread, col)
   local lines, ids = {}, {}
   local orphans = M.orphans(buf)
   if #orphans > 0 then
@@ -402,7 +457,7 @@ function M.render(buf, row, thread)
     end
     table.insert(lines, '')
   end
-  thread = thread or (row and M.thread_at(buf, row))
+  thread = thread or (row and M.thread_at(buf, row, col))
   if thread then
     local start = #lines + 1
     vim.list_extend(lines, thread_lines(thread, range_of(buf, thread)))
@@ -429,8 +484,8 @@ end
 local function draw_split()
   if not valid_win(split.win) or not docs[split.doc] then return end
   local doc_win = vim.fn.bufwinid(split.doc)
-  local row = doc_win ~= -1 and api.nvim_win_get_cursor(doc_win)[1] or nil
-  local lines, ids = M.render(split.doc, row, split.pinned and docs[split.doc].by_id[split.pinned])
+  local cursor = doc_win ~= -1 and api.nvim_win_get_cursor(doc_win) or {}
+  local lines, ids = M.render(split.doc, cursor[1], split.pinned and docs[split.doc].by_id[split.pinned], cursor[2])
   split.ids = ids
   vim.bo[split.buf].modifiable = true
   api.nvim_buf_set_lines(split.buf, 0, -1, false, lines)
@@ -449,7 +504,8 @@ function M.accept(buf, thread)
   if not range or thread.state ~= 'drifted' then return notify('no drifted thread here') end
   if docs[buf].locked then return notify('accept drifts after the round ends') end
   if vim.bo[buf].modified then return notify('save the document first, then accept') end
-  M.run({ 'move', docs[buf].path, thread.id, range[1] .. '-' .. range[2] }, function(snapshot) apply(buf, snapshot) end)
+  local args = { 'move', docs[buf].path, thread.id, range[1] .. '-' .. range[2] }
+  M.run(vim.list_extend(args, cols_args(range)), function(snapshot) apply(buf, snapshot) end)
 end
 
 local function jump_to(buf, thread)
@@ -463,7 +519,7 @@ local function jump_to(buf, thread)
     win = api.nvim_get_current_win()
   end
   api.nvim_set_current_win(win)
-  api.nvim_win_set_cursor(win, { line, 0 })
+  api.nvim_win_set_cursor(win, { line, range and range.cols and range.cols[1] - 1 or 0 })
 end
 
 local split_keys = {}
@@ -527,7 +583,7 @@ local float = {}
 function M.open_float()
   local buf = api.nvim_get_current_buf()
   if not M.enable(buf) then return end
-  local thread = M.thread_at(buf, api.nvim_win_get_cursor(0)[1])
+  local thread = thread_at_cursor(buf)
   if not thread then return notify('no thread on this line') end
   if valid_win(float.win) then api.nvim_win_close(float.win, true) end
   local lines = thread_lines(thread, range_of(buf, thread))
@@ -562,6 +618,7 @@ function M.quickfix_items(buf)
     local range = range_of(buf, thread)
     if thread.status ~= 'resolved' and not orphaned[thread.id] and range then
       table.insert(rest, { bufnr = buf, lnum = range[1], end_lnum = range[2],
+        col = range.cols and range.cols[1] or nil,
         text = ('%s · %s · %s'):format(thread.id, status_label[thread.status], last_message(thread)) })
     end
   end
@@ -621,8 +678,8 @@ function M.reanchor_candidates(buf)
       else
         local drifted = thread.state == 'drifted'
         item.group = drifted and 2 or 3
-        item.text = ('%s · %s · lines %d-%d: %s'):format(thread.id, drifted and 'drifted' or status_label[thread.status],
-          range[1], range[2], first_line(thread.anchor))
+        item.text = ('%s · %s · %s: %s'):format(thread.id, drifted and 'drifted' or status_label[thread.status],
+          describe(range), first_line(thread.anchor))
       end
       table.insert(groups[item.group], item)
     end
@@ -647,32 +704,33 @@ function M.pick(items, prompt, on_choice)
   end
 end
 
--- Re-anchors `thread` to lines `first`-`last` (saved immediately: `coauthor
+-- Re-anchors `thread` to `range` (saved immediately: `coauthor
 -- move` takes the anchor text from the file, so unsaved edits are written first).
-local function move(buf, thread, first, last)
+local function move(buf, thread, range)
   local doc = docs[buf]
   if doc.round then return notify('re-anchor after the round ends') end
   if vim.bo[buf].modified then
     local ok, err = pcall(api.nvim_buf_call, buf, function() vim.cmd('silent write') end)
     if not ok then return notify(tostring(err):match('E%d+:.*') or tostring(err), vim.log.levels.ERROR) end
   end
-  M.run({ 'move', doc.path, thread.id, first .. '-' .. last }, function(snapshot)
-    apply(buf, snapshot, { place = { [thread.id] = { first, last } } })
-    notify(('%s anchored to lines %d-%d'):format(thread.id, first, last))
+  local args = { 'move', doc.path, thread.id, range[1] .. '-' .. range[2] }
+  M.run(vim.list_extend(args, cols_args(range)), function(snapshot)
+    apply(buf, snapshot, { place = { [thread.id] = range } })
+    notify(('%s anchored to %s'):format(thread.id, describe(range)))
   end)
 end
 
 -- Visual `<leader>tr`: pick the thread to anchor to the selection.
 function M.reanchor_selection()
   local buf = api.nvim_get_current_buf()
-  local first, last = selection()
+  local range = selection()
   local doc = docs[buf]
   if not doc then return notify('off for this buffer (:Coauthor)') end
   if doc.round then return notify('re-anchor after the round ends') end
   local items = M.reanchor_candidates(buf)
   if #items == 0 then return notify('no open threads') end
-  M.pick(items, ('Anchor to lines %d-%d'):format(first, last), function(item)
-    if item then move(buf, item.thread, first, last) end
+  M.pick(items, ('Anchor to %s'):format(describe(range)), function(item)
+    if item then move(buf, item.thread, range) end
   end)
 end
 
@@ -684,16 +742,16 @@ function M.suggestion(buf, thread)
     local message = thread.messages[i]
     if message.author == 'ai' then
       if message.edited and message.edited[1] then
-        local range = message.edited[1]
-        return math.min(range[1], api.nvim_buf_line_count(buf)), math.min(range[2], api.nvim_buf_line_count(buf))
+        local edited, count = message.edited[1], api.nvim_buf_line_count(buf)
+        return { math.min(edited[1], count), math.min(edited[2], count) }
       end
       break
     end
   end
   local range = range_of(buf, thread)
-  if range then return range[1], range[2] end
+  if range then return range end
   local line = math.min(thread.lines[1], api.nvim_buf_line_count(buf))
-  return line, line
+  return { line, line }
 end
 
 -- Side split `r`: select the suggestion in the document; `<CR>` confirms
@@ -702,7 +760,7 @@ function M.start_reanchor(buf, thread)
   local doc = docs[buf]
   if not (doc and thread) then return notify('no thread here') end
   if doc.round then return notify('re-anchor after the round ends') end
-  local first, last = M.suggestion(buf, thread)
+  local range = M.suggestion(buf, thread)
   local win = vim.fn.bufwinid(buf)
   if win == -1 then
     vim.cmd('wincmd p')
@@ -716,10 +774,16 @@ function M.start_reanchor(buf, thread)
     local pending = doc.reanchoring and doc.by_id[doc.reanchoring]
     doc.reanchoring = nil
     pcall(vim.keymap.del, 'x', '<CR>', { buffer = buf })
-    local a, b = selection()
-    if pending then move(buf, pending, a, b) end
+    local selected = selection()
+    if pending then move(buf, pending, selected) end
   end, { buffer = buf, desc = 'Coauthor: anchor the thread here' })
-  vim.cmd(('normal! %dGV%dG'):format(first, last))
+  if range.cols then
+    api.nvim_win_set_cursor(win, { range[1], range.cols[1] - 1 })
+    vim.cmd('normal! v')
+    api.nvim_win_set_cursor(win, { range[2], math.max(range.cols[2] - 1, 0) })
+  else
+    vim.cmd(('normal! %dGV%dG'):format(range[1], range[2]))
+  end
   notify(('%s: adjust the selection, <CR> anchors it, <Esc> cancels'):format(thread.id))
 end
 
@@ -1167,7 +1231,7 @@ function M.setup()
   vim.keymap.set('n', '<leader>tx', function()
     local buf = api.nvim_get_current_buf()
     if not docs[buf] then return notify('off for this buffer (:Coauthor)') end
-    M.resolve(buf, M.thread_at(buf, api.nvim_win_get_cursor(0)[1]))
+    M.resolve(buf, thread_at_cursor(buf))
   end, { desc = 'Coauthor: resolve thread' })
   vim.keymap.set('n', '<leader>ts', function() M.submit() end,
     { desc = 'Coauthor: submit threads (save, lock, yank prompt)' })
