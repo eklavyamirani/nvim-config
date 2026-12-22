@@ -12,8 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        neovim: [v0.12.5, nightly]
-        mode: [fixed, old, lsp, repro]
+        neovim: [nightly]
+        mode: [fixed-lsp, old-lsp, old-review]
     env:
       XDG_DATA_HOME: ${{ github.workspace }}/.ci/data
       XDG_STATE_HOME: ${{ github.workspace }}/.ci/state
@@ -39,16 +39,19 @@ jobs:
           for t in review_startup review_reading diffview_lsp; do git show FETCH_HEAD:tests/$t.lua > .old/$t.lua; done
           grep -c "delete(root, 'rf')" .old/*; nvim --version | head -3
       - name: Install
-        if: matrix.mode != 'repro'
         shell: bash
         run: |
           nvim -l scripts/install_deps.lua parsers > install.log 2>&1 || { tail -30 install.log; exit 1; }
-          if [ "${{ matrix.mode }}" = lsp ]; then nvim -l scripts/install_deps.lua basedpyright; fi
-      - name: Review suite
-        if: matrix.mode == 'fixed'
+          nvim -l scripts/install_deps.lua basedpyright > install.log 2>&1 || { tail -30 install.log; exit 1; }
+      - name: Fixed LSP suite, repeated
+        if: matrix.mode == 'fixed-lsp'
+        timeout-minutes: 5
         shell: bash
-        run: nvim -l scripts/run_tests.lua review
-      - name: Diagnose
-        if: always()
+        run: for i in 1 2 3 4 5; do echo "RUN $i"; nvim -l scripts/run_tests.lua lsp || exit 1; done; echo ALLOK
+      - name: Original tests with a 30 s limit
+        if: matrix.mode != 'fixed-lsp'
+        timeout-minutes: 5
         shell: bash
-        run: nvim -l .github/diag/run.lua ${{ matrix.mode }}
+        run: |
+          cp .old/*.lua tests/; sed -i 's/= 120000,/= 30000,/' scripts/run_tests.lua
+          suite=${{ matrix.mode }}; nvim -l scripts/run_tests.lua "${suite#old-}"; echo "RC $?"
