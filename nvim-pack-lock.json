@@ -73,7 +73,7 @@
       "version": ">=0.0.0"
     },
     "which-key.nvim": {
-      "rev": "3aab2147e74890957785941f0c1ad87d0a44c15a",
+      "rev": "8c15e2289667c77ae77e9ffe5dd152ffc946d93b",
       "src": "https://github.com/folke/which-key.nvim"
     }
   }
