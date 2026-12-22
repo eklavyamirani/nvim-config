@@ -44,7 +44,8 @@ vim.defer_fn(function()
     vim.cmd.close()
     vim.cmd.DiffviewClose()
   end, debug.traceback)
-  vim.fn.delete(root, 'rf')
+  -- Neovim removes `root` on exit. Deleting it here, while gitsigns watches its
+  -- .git/HEAD, can hang `qa!` on Windows (#52).
   if not ok then print(err); vim.cmd('cquit') end
   print('Review startup test passed')
   vim.cmd('qa!')

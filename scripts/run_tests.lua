@@ -38,6 +38,9 @@ for _, name in ipairs(#arg > 0 and arg or { 'check', 'coauthor', 'config', 'revi
 
 local write = function(_, data) if data then io.stdout:write(data) end end
 local failed = {}
+-- Neovim tests take seconds, so a hang should not cost ten minutes. Cargo builds
+-- and live Copilot answers can be slow.
+local timeout, slow_timeout = 120000, 600000
 for _, test in ipairs(suites) do
   local suite, init, file = test[1], test[2], test[3]
   if selected[suite] then
@@ -48,8 +51,10 @@ for _, test in ipairs(suites) do
     }
     local label = file or table.concat(cmd, ' ')
     io.stdout:write(('==> %s\n'):format(label))
-    local result = vim.system(cmd, { cwd = root, stdout = write, stderr = write }):wait(600000)
+    local result = vim.system(cmd, { cwd = root, stdout = write, stderr = write })
+      :wait((type(init) == 'table' or suite == 'copilot') and slow_timeout or timeout)
     io.stdout:write('\n')
+    if result.code == 124 then label = label .. ' (timed out)' end
     if result.code ~= 0 or result.signal ~= 0 then table.insert(failed, label) end
   end
 end
