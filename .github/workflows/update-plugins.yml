@@ -36,9 +36,18 @@ jobs:
             "https://github.com/neovim/neovim/releases/download/v0.12.5/nvim-linux-x86_64.tar.gz"
           tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/nvim-linux-x86_64/bin" >> "$GITHUB_PATH"
+      # init.lua requires config.* modules, which resolve from stdpath('config').
+      - name: Link config
+        run: |
+          echo "XDG_CONFIG_HOME=$RUNNER_TEMP/config" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/config"
+          ln -s "$GITHUB_WORKSPACE" "$RUNNER_TEMP/config/nvim"
+      # Startup errors don't change nvim's exit code, so fail explicitly when
+      # the plugin list never loaded; otherwise vim.pack reports nothing to do.
       - name: Update plugins
         run: |
-          nvim --headless -u init.lua \
+          nvim --headless \
+            -c 'lua if not package.loaded["config.plugins"] then vim.cmd.cquit(1) end' \
             -c 'lua vim.pack.update(nil, { force = true })' +qa
       - uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
