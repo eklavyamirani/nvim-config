@@ -156,7 +156,8 @@ vim.defer_fn(function()
   end, debug.traceback)
   vim.ui.select = original_select
   for _, client in ipairs(vim.lsp.get_clients()) do client:stop(true) end
-  vim.fn.delete(root, 'rf')
+  -- Neovim removes `root` on exit. Deleting it here, while gitsigns watches its
+  -- .git/HEAD, can hang `qa!` on Windows (#52).
   if not ok then print(err); vim.cmd('cquit') end
   print('PASS: historical hover, definitions and references on both revisions, unchanged source navigation, return positions, clean checkout.')
   vim.cmd('qa!')

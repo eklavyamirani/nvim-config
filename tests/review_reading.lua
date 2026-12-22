@@ -82,7 +82,8 @@ vim.defer_fn(function()
     vim.cmd.DiffviewClose()
     vim.cmd('delmarks A')
   end, debug.traceback)
-  vim.fn.delete(root, 'rf')
+  -- Neovim removes `root` on exit. Deleting it here, while gitsigns watches its
+  -- .git/HEAD, can hang `qa!` on Windows (#52).
   if not ok then print(err); vim.cmd('cquit') end
   print('PASS: wrapped panel paths, added-file single panes, cursor/scroll preservation, marks, refresh and copyable notifications.')
   vim.cmd('qa!')
