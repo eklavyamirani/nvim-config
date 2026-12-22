@@ -1,61 +1,57 @@
 -- Temporary diagnosis for #52.
 local root = vim.uv.cwd()
-local src = table.concat(vim.fn.readfile('tests/review_startup.lua'), '\n')
-local probe = [[
-  local function show(tag)
-    local t = {}
-    vim.uv.walk(function(h)
-      local k = h:get_type()
-      local p = (k == 'fs_event' or k == 'fs_poll') and h:getpath() or ''
-      t[#t + 1] = k .. (h:is_active() and '+' or '-') .. (h:is_closing() and 'x' or '') .. (p and p ~= '' and ('<' .. p .. '>') or '')
-    end)
-    table.sort(t); io.stderr:write('\n[' .. tag .. '] ' .. table.concat(t, ' ') .. '\n')
-  end
-  show('before')
+local mode = arg[1]
+local jobs = {}
+local function test(name, file, n) jobs[#jobs + 1] = { name, 'init.lua', file, n } end
+if mode == 'fixed' then
+  test('fixed-startup', 'tests/review_startup.lua', 8); test('fixed-reading', 'tests/review_reading.lua', 8)
+elseif mode == 'lsp' then
+  test('fixed-difflsp', 'tests/diffview_lsp.lua', 4); test('old-difflsp', '.old/diffview_lsp.lua', 4)
+elseif mode == 'old' then
+  test('old-startup', '.old/review_startup.lua', 4); test('old-reading', '.old/review_reading.lua', 4)
+else
+  local pre = [[
+local dir = vim.fn.tempname(); vim.fn.mkdir(dir .. '/.git', 'p')
+local head = dir .. '/.git/HEAD'; vim.fn.writefile({ 'x' }, head)
+local h = vim.uv.new_fs_event()
+local log = function(...) io.stderr:write(table.concat(vim.tbl_map(tostring, { ... }), ' ') .. '\n') end
+local cb
 ]]
-local tail = [[
-  show('after')
-  for _, e in ipairs({ 'QuitPre', 'ExitPre', 'VimLeavePre', 'VimLeave' }) do
-    vim.api.nvim_create_autocmd(e, { callback = function() io.stderr:write('[' .. e .. ']\n') end })
-  end
+  local post = [[
+h:start(head, {}, cb)
+vim.defer_fn(function() vim.fn.delete(dir, 'rf'); WAIT vim.cmd('qa!') end, 200)
 ]]
-local del = "  vim.fn.delete(root, 'rf')"
-local function sub(s, a, b) local i, j = s:find(a, 1, true); assert(i, a); return s:sub(1, i - 1) .. b .. s:sub(j + 1) end
-local variants = {
-  { 'orig', src },
-  { 'delete', sub(src, del, probe .. "\n  io.stderr:write('delete=' .. vim.fn.delete(root, 'rf') .. '\\n')\n" .. tail) },
-  { 'nodelete', sub(src, del, probe .. tail) },
-  { 'detach-delete', sub(src, del, "pcall(function() require('gitsigns').detach_all() end)\n" .. probe .. "\n  io.stderr:write('delete=' .. vim.fn.delete(root, 'rf') .. '\\n')\n" .. tail) },
-}
+  local cbs = {
+    noop = 'cb = function(e) log("event", e) end',
+    stop = 'cb = function(e) log("event", e); h:stop() end',
+    restart = 'cb = function(e) log("event", e); h:stop(); vim.schedule(function() log("restart", h:start(head, {}, cb)) end) end',
+    restart_sync = 'cb = function(e) log("event", e); h:stop(); log("restart", h:start(head, {}, cb)) end',
+    fresh = 'cb = function(e) log("event", e); h:stop(); h:close(); vim.schedule(function() h = vim.uv.new_fs_event(); log("fresh", h:start(head, {}, cb)) end) end',
+  }
+  for _, k in ipairs({ 'noop', 'stop', 'restart', 'restart_sync', 'fresh' }) do
+    for _, w in ipairs({ 'nowait', 'wait' }) do
+      local file = (vim.fn.tempname() .. '.lua'):gsub('\\', '/')
+      vim.fn.writefile(vim.split(pre .. cbs[k] .. '\n' .. post:gsub('WAIT', w == 'wait' and 'vim.wait(300);' or ''), '\n'), file)
+      jobs[#jobs + 1] = { 'repro-' .. k .. '-' .. w, 'NONE', file, 3 }
+    end
+  end
+end
 local summary = {}
-for _, v in ipairs(variants) do
-  local file = (vim.fn.tempname() .. '.lua'):gsub('\\', '/')
-  vim.fn.writefile(vim.split(v[2], '\n'), file)
-  local hung, dumped = 0, false
-  local n = 5
-  for i = 1, n do
+for _, j in ipairs(jobs) do
+  local c = { ok = 0, HUNG = 0, bad = 0 }
+  for i = 1, j[4] do
     local out, res = {}, nil
     local w = function(_, d) if d then out[#out + 1] = d end end
-    local t0 = vim.uv.hrtime()
-    local obj = vim.system({ vim.v.progpath, '--headless', '--cmd', 'set runtimepath^=' .. root, '-u', 'init.lua',
-      '-c', ("lua local ok, err = pcall(dofile, '%s') if not ok then io.stderr:write(err, '\\n') vim.cmd('cquit') end"):format(file) },
+    local obj = vim.system({ vim.v.progpath, '--headless', '--cmd', 'set runtimepath^=' .. root, '-u', j[2],
+      '-c', ("lua local ok, err = pcall(dofile, '%s') if not ok then io.stderr:write(err, '\\n') vim.cmd('cquit') end"):format(j[3]) },
       { cwd = root, stdout = w, stderr = w }, function(r) res = r end)
-    vim.wait(10000, function() return res end, 20)
-    local state = res and ('exit ' .. res.code) or 'HUNG'
-    if not res then
-      hung = hung + 1
-      if not dumped then
-        dumped = true
-        local r = vim.system({ 'pwsh', '-NoProfile', '-File', '.github/diag/inspect.ps1', tostring(obj.pid) }, { text = true }):wait(90000)
-        print(r.stdout, r.stderr)
-      end
-      pcall(function() obj:kill(9) end)
-      vim.wait(3000, function() return res end, 20)
-      if not res then state = state .. ' (pipes still open after kill)' end
-    end
-    print(('%s #%d %s %.1fs'):format(v[1], i, state, (vim.uv.hrtime() - t0) / 1e9))
-    if i == 1 or (state ~= 'exit 0') then print(table.concat(out)) end
+    vim.wait(mode == 'lsp' and 40000 or mode == 'repro' and 5000 or 12000, function() return res end, 20)
+    local state = not res and 'HUNG' or res.code == 0 and 'ok' or 'bad'
+    c[state] = c[state] + 1
+    print(('%s #%d %s %s'):format(j[1], i, state, res and res.code or ''))
+    if not res then pcall(function() obj:kill(9) end); vim.wait(3000, function() return res end, 20) end
+    if i == 1 or state == 'bad' then print(table.concat(out)) end
   end
-  summary[#summary + 1] = ('SUMMARY %-14s hung %d/%d'):format(v[1], hung, n)
+  summary[#summary + 1] = ('SUMMARY %-28s ok %d hung %d bad %d'):format(j[1], c.ok, c.HUNG, c.bad)
 end
 print('\n' .. table.concat(summary, '\n') .. '\n')

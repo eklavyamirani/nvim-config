@@ -6,14 +6,14 @@ permissions:
   contents: read
 jobs:
   diag:
-    name: ${{ matrix.neovim }} / ${{ matrix.lock }}
+    name: ${{ matrix.neovim }} / ${{ matrix.mode }}
     runs-on: windows-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         neovim: [v0.12.5, nightly]
-        lock: [main, pr50, gitsigns-only, pr50-old-gitsigns]
+        mode: [fixed, old, lsp, repro]
     env:
       XDG_DATA_HOME: ${{ github.workspace }}/.ci/data
       XDG_STATE_HOME: ${{ github.workspace }}/.ci/state
@@ -31,22 +31,24 @@ jobs:
           "XDG_CONFIG_HOME=$env:RUNNER_TEMP\config" | Out-File -FilePath $env:GITHUB_ENV -Append
           New-Item -ItemType Junction -Path "$env:RUNNER_TEMP\config\nvim" -Target $env:GITHUB_WORKSPACE | Out-Null
           npm install --global tree-sitter-cli@0.27.0
-      - name: Lockfile
+      - name: Lockfile and original tests
         shell: bash
         run: |
-          L=nvim-pack-lock.json; cp $L main.json
-          git fetch -q origin refs/pull/50/head && git show FETCH_HEAD:$L > pr50.json
-          G='.plugins["gitsigns.nvim"]'
-          case "${{ matrix.lock }}" in
-            main) ;;
-            pr50) cp pr50.json $L ;;
-            gitsigns-only) jq --slurpfile o pr50.json "$G=\$o[0]$G" main.json > $L ;;
-            pr50-old-gitsigns) jq --slurpfile o main.json "$G=\$o[0]$G" pr50.json > $L ;;
-          esac
-          git diff --stat; nvim --version | head -3
+          git fetch -q origin refs/pull/50/head && git show FETCH_HEAD:nvim-pack-lock.json > nvim-pack-lock.json
+          git fetch -q --depth=1 origin main && mkdir .old
+          for t in review_startup review_reading diffview_lsp; do git show FETCH_HEAD:tests/$t.lua > .old/$t.lua; done
+          grep -c "delete(root, 'rf')" .old/*; nvim --version | head -3
       - name: Install
+        if: matrix.mode != 'repro'
         shell: bash
-        run: nvim -l scripts/install_deps.lua parsers > install.log 2>&1 || { tail -30 install.log; exit 1; }
+        run: |
+          nvim -l scripts/install_deps.lua parsers > install.log 2>&1 || { tail -30 install.log; exit 1; }
+          if [ "${{ matrix.mode }}" = lsp ]; then nvim -l scripts/install_deps.lua basedpyright; fi
+      - name: Review suite
+        if: matrix.mode == 'fixed'
+        shell: bash
+        run: nvim -l scripts/run_tests.lua review
       - name: Diagnose
+        if: always()
         shell: bash
-        run: nvim -l .github/diag/run.lua
+        run: nvim -l .github/diag/run.lua ${{ matrix.mode }}
