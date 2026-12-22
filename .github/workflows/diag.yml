@@ -1,0 +1,52 @@
+name: Diagnose 52
+on:
+  push:
+    branches: [claude/keen-gates-nunprk]
+permissions:
+  contents: read
+jobs:
+  diag:
+    name: ${{ matrix.neovim }} / ${{ matrix.lock }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        neovim: [v0.12.5, nightly]
+        lock: [main, pr50, gitsigns-only, pr50-old-gitsigns]
+    env:
+      XDG_DATA_HOME: ${{ github.workspace }}/.ci/data
+      XDG_STATE_HOME: ${{ github.workspace }}/.ci/state
+      XDG_CACHE_HOME: ${{ github.workspace }}/.ci/cache
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Setup
+        shell: pwsh
+        run: |
+          $u = "https://github.com/neovim/neovim/releases/download/${{ matrix.neovim }}/nvim-win64.zip"
+          Invoke-WebRequest -Uri $u -OutFile "$env:RUNNER_TEMP\nvim.zip"
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\nvim-win64","$env:RUNNER_TEMP\config" | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -xf "$env:RUNNER_TEMP\nvim.zip" -C $env:RUNNER_TEMP
+          "$env:RUNNER_TEMP\nvim-win64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          "XDG_CONFIG_HOME=$env:RUNNER_TEMP\config" | Out-File -FilePath $env:GITHUB_ENV -Append
+          New-Item -ItemType Junction -Path "$env:RUNNER_TEMP\config\nvim" -Target $env:GITHUB_WORKSPACE | Out-Null
+          npm install --global tree-sitter-cli@0.27.0
+      - name: Lockfile
+        shell: bash
+        run: |
+          L=nvim-pack-lock.json; cp $L main.json
+          git fetch -q origin refs/pull/50/head && git show FETCH_HEAD:$L > pr50.json
+          G='.plugins["gitsigns.nvim"]'
+          case "${{ matrix.lock }}" in
+            main) ;;
+            pr50) cp pr50.json $L ;;
+            gitsigns-only) jq --slurpfile o pr50.json "$G=\$o[0]$G" main.json > $L ;;
+            pr50-old-gitsigns) jq --slurpfile o main.json "$G=\$o[0]$G" pr50.json > $L ;;
+          esac
+          git diff --stat; nvim --version | head -3
+      - name: Install
+        shell: bash
+        run: nvim -l scripts/install_deps.lua parsers > install.log 2>&1 || { tail -30 install.log; exit 1; }
+      - name: Diagnose
+        shell: bash
+        run: nvim -l .github/diag/run.lua
