@@ -20,7 +20,11 @@ Treesitter starts as soon as the parser lands.
 The parsers are optional. On a machine without the `tree-sitter` CLI, startup
 installs nothing and shows one notice naming the languages that fall back to
 regex highlighting; those Neovim bundles parsers for (`lua`, `vim`, `vimdoc`,
-`markdown`, `markdown_inline`) still use Treesitter. Language servers are
+`markdown`, `markdown_inline`) still use Treesitter. A parser in
+`~/.local/share/nvim/site/parser` that fails to load (half-written, or built for
+another architecture) would shadow Neovim's bundled one and make Neovim's own
+markdown and help ftplugins raise on every file; the config loads the bundled
+parser instead and warns once, naming the file to delete. Language servers are
 optional too: Neovim skips any whose executable is missing, recording that only
 in `:LspLog`.
 

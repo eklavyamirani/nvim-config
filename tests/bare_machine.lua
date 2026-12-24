@@ -1,16 +1,20 @@
 -- Loaded with the real init.lua. Starts the configuration again in a child
 -- Neovim that sees a machine with none of the development tooling: only git
 -- (vim.pack needs it) on PATH, and a fresh data directory holding the plugins
--- but no parsers or language servers. Opening a file of every configured
--- language there must raise no error; notices and warnings are fine.
+-- but no language servers and only broken parsers, which shadow the ones
+-- Neovim bundles. Opening and drawing a file of every configured language there
+-- must raise no error; notices and warnings are fine.
 local windows = vim.fn.has('win32') == 1
 local root = vim.fs.dirname(vim.fs.dirname(vim.fs.abspath(debug.getinfo(1, 'S').source:sub(2))))
 local samples = {
   ['sample.py'] = 'x: int = 1', ['sample.json'] = '{"a": 1}', ['sample.ts'] = 'const x: number = 1;',
   ['sample.tsx'] = 'export const A = () => <div />;', ['sample.js'] = 'const x = 1;',
-  ['sample.rs'] = 'fn main() {}', ['sample.cs'] = 'class A {}', ['sample.md'] = '# Title',
+  ['sample.rs'] = 'fn main() {}', ['sample.cs'] = 'class A {}',
+  ['sample.md'] = '# Title\n\n- *item* `code` [link](x)\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```lua\nlocal x = 1\n```\n\n```json\n{}\n```',
   ['sample.sh'] = 'echo hi', ['sample.yaml'] = 'a: 1', ['sample.lua'] = 'local x = 1',
 }
+-- Not shared objects: like a half-written or wrong-architecture install.
+local broken_parsers = { 'markdown.so', 'markdown_inline.so' }
 local tools = { 'tree-sitter', 'cargo', 'npm', 'node', 'dotnet', 'python3', 'coauthor', 'markdownlint' }
 
 local function child()
@@ -31,15 +35,21 @@ local function child()
       table.insert(failures, 'test setup leaks the ' .. name .. ' server')
     end
   end
-  if vim.uv.fs_stat(vim.fn.stdpath('data') .. '/site/parser') then
-    table.insert(failures, 'test setup leaks installed parsers')
+  for name in vim.fs.dir(vim.fn.stdpath('data') .. '/site/parser') do
+    if not vim.list_contains(broken_parsers, name) then table.insert(failures, 'test setup leaks the parser ' .. name) end
   end
 
   local dir = vim.env.BARE_MACHINE_FILES
+  local markdown
   for name, text in pairs(samples) do
-    vim.fn.writefile({ text }, dir .. '/' .. name)
+    vim.fn.writefile(vim.split(text, '\n'), dir .. '/' .. name)
     local ok, err = pcall(vim.cmd.edit, vim.fn.fnameescape(dir .. '/' .. name))
     if not ok then table.insert(failures, ('opening %s raised: %s'):format(name, err)) end
+    -- Highlighting and render-markdown run while drawing, which a headless
+    -- Neovim only does when asked.
+    ok, err = pcall(vim.cmd, 'redraw!')
+    if not ok then table.insert(failures, ('drawing %s raised: %s'):format(name, err)) end
+    if name == 'sample.md' then markdown = vim.api.nvim_get_current_buf() end
   end
   -- Let scheduled notices, LSP activation and autocmds run.
   vim.wait(2000, function() return false end)
@@ -52,6 +62,12 @@ local function child()
   end
   if not vim.iter(notices):any(function(m) return m:find('`tree-sitter` is not on PATH', 1, true) end) then
     table.insert(failures, 'no notice that parsers were skipped')
+  end
+  if not vim.treesitter.highlighter.active[markdown] then
+    table.insert(failures, 'markdown did not fall back to the bundled parser')
+  end
+  if not vim.iter(notices):any(function(m) return m:find('markdown.so does not load', 1, true) end) then
+    table.insert(failures, 'no warning naming the broken markdown parser')
   end
   if #failures > 0 then
     io.stderr:write(table.concat(failures, '\n') .. '\n')
@@ -71,6 +87,8 @@ local ok, err = xpcall(function()
   assert(vim.uv.fs_stat(plugins), 'no installed plugins to share with the bare machine')
   -- A junction needs no elevation on Windows, unlike a symlink.
   assert(vim.uv.fs_symlink(plugins, data .. '/pack', { junction = true }))
+  dir(data .. '/parser')
+  for _, name in ipairs(broken_parsers) do vim.fn.writefile({ 'not a shared object' }, data .. '/parser/' .. name) end
 
   -- Only git on PATH. On Windows Git's cmd directory holds nothing else; elsewhere
   -- git's own directory (/usr/bin, Homebrew's bin) holds other tools, so link git alone.
@@ -105,5 +123,5 @@ local ok, err = xpcall(function()
   end
 end, debug.traceback)
 if not ok then print(err); vim.cmd('cquit') end
-print('PASS: the configuration starts and opens every configured language without tooling or errors.')
+print('PASS: without tooling, and with broken parsers shadowing the bundled ones, every configured language opens and draws without errors.')
 vim.cmd('qa!')

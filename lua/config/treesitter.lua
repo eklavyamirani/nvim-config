@@ -25,6 +25,26 @@ local function start(buf)
   return true
 end
 
+-- A parser in stdpath('data') shadows the one Neovim bundles. If it cannot be
+-- loaded (half-written, built for another architecture), Neovim's own ftplugins
+-- (markdown, help) raise on every file of that type. Load the next parser on
+-- 'runtimepath' that works instead. Only shadowed languages are loaded here, so
+-- a bare machine loads none.
+local function skip_broken_parsers()
+  for _, language in ipairs(M.languages) do
+    local files = vim.api.nvim_get_runtime_file('parser/' .. language .. '.*', true)
+    if #files > 1 and not pcall(vim.treesitter.language.add, language) then
+      for i = 2, #files do
+        if pcall(vim.treesitter.language.add, language, { path = files[i] }) then
+          vim.notify(('Treesitter: %s does not load, so %s is used instead. Delete it, or reinstall the parser.')
+            :format(files[1], files[i]), vim.log.levels.WARN)
+          break
+        end
+      end
+    end
+  end
+end
+
 -- The install started at startup, so a blocking install waits on the work
 -- already in flight instead of queuing a second pass over the same parsers.
 local pending
@@ -37,6 +57,9 @@ function M.setup()
     pattern = patterns,
     callback = function(ev) start(ev.buf) end,
   })
+  -- Before the first file's filetype is detected: Neovim's ftplugin autocmd
+  -- predates this module's, so a FileType check would come too late.
+  vim.api.nvim_create_autocmd({ 'BufReadPre', 'BufNewFile' }, { once = true, callback = skip_broken_parsers })
   -- Without the parser compiler every startup would download each missing
   -- parser and fail to build it. Skip the install and say what is missing
   -- instead: Neovim's bundled parsers still highlight, the rest use regex syntax.
